@@ -316,8 +316,15 @@ def upload_and_audit(req: FileUploadRequest):
             "raw_text": extracted_text
         }
 
-        # If it's a CSV or Excel file, parse directly with Pandas (0 tokens)
+        # If it's a PDF, run table-aware BoQ parser first (falls back to raw_text if empty)
         filename_lower = (req.filename or "").lower()
+        if filename_lower.endswith(".pdf"):
+            boq_rows = ProcurementParserTool.parse_pdf_bytes(file_bytes)
+            if boq_rows:
+                tender_data["boq_rows"] = boq_rows
+                logs.append(f"[STAGE_1] Table-aware BoQ parser extracted {len(boq_rows)} structured rows")
+
+        # If it's a CSV or Excel file, parse directly with Pandas (0 tokens)
         if filename_lower.endswith(".csv") or filename_lower.endswith((".xlsx", ".xls")):
             try:
                 csv_items = ProcurementParserTool.parse_from_csv(extracted_text)
@@ -435,6 +442,11 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                     "raw_text": extracted_text
                 }
                 upload_filename = (req.filename or "").lower()
+                if upload_filename.endswith(".pdf"):
+                    boq_rows = ProcurementParserTool.parse_pdf_bytes(file_bytes)
+                    if boq_rows:
+                        tender_data["boq_rows"] = boq_rows
+
                 if upload_filename.endswith(".csv") or upload_filename.endswith((".xlsx", ".xls")):
                     try:
                         csv_items = ProcurementParserTool.parse_from_csv(extracted_text)

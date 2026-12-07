@@ -114,6 +114,8 @@ class MultiAgentPriceCouncil:
                 "name": it.name,
                 "specification": it.specification,
                 "quantity": it.quantity,
+                "unit": getattr(it, "unit", "") or "unit",
+                "currency": getattr(it, "currency", "USD") or "USD",
                 "quoted_unit_rate": quoted,
                 "wholesale_floor_rate": floor,
                 "markup_percentage": markup,
@@ -124,11 +126,12 @@ class MultiAgentPriceCouncil:
             "You are the Supreme Forensic Procurement Tribunal comprising 3 adversarial personas:\n"
             "1. Agent Scout (Market Data Investigator): Challenges unjustified price gouging over wholesale trading floor.\n"
             "2. Agent Advocate (Procurement Economist): Defends legitimate statutory overheads (15% VAT, 7.5% AIT, freight, warranty ~25% cushion).\n"
-            "3. Chief Auditor (Judicial Arbiter): Issues legally binding statutory consensus ceiling price in USD.\n\n"
+            "3. Chief Auditor (Judicial Arbiter): Issues legally binding statutory consensus ceiling UNIT price.\n\n"
+            "CRITICAL RULE: Always evaluate the UNIT RATE per 1 unit (as specified in 'unit'), NEVER total quantity or whole-building cost.\n"
             "Evaluate each procurement line item in the provided JSON batch.\n"
             "For each item, formulate:\n"
             "- 'item_id': str (must match input item_id exactly)\n"
-            "- 'consensus_price': float (binding fair ceiling unit price in USD, usually between floor and floor * 1.25 unless higher is economically justified)\n"
+            "- 'consensus_price': float (binding fair ceiling UNIT price in the item's currency, strictly between floor * 0.90 and floor * 1.50)\n"
             "- 'scout_argument': str (concise challenge on floor discrepancy)\n"
             "- 'advocate_argument': str (concise economic defense regarding tax/cushion)\n"
             "- 'auditor_ruling': str (judicial consensus verdict reasoning)\n"
@@ -142,7 +145,7 @@ class MultiAgentPriceCouncil:
             raw_resp = LLMClient.complete(
                 prompt=user_prompt,
                 system_instruction=system_instruction,
-                temperature=0.2
+                temperature=0.0
             )
             if not raw_resp:
                 raise ValueError("Empty response from LLM batch council")
@@ -174,7 +177,7 @@ class MultiAgentPriceCouncil:
                     floor_price = max(0.01, float(bm.fair_market_unit_price))
                     default_ceiling = round(floor_price * 1.25, 2)
                     consensus = safe_float(decision.get("consensus_price"), default_ceiling)
-                    if consensus <= 0.0 or consensus < (floor_price * 0.5) or consensus > (max(quoted, floor_price) * 1.5):
+                    if consensus <= 0.0 or consensus < (floor_price * 0.90) or consensus > (floor_price * 1.50):
                         consensus = default_ceiling
 
                     scout_text = str(decision.get("scout_argument") or f"Scout verified baseline trading floor at ${floor_price:,.2f}.").strip()
@@ -213,13 +216,18 @@ class MultiAgentPriceCouncil:
         scout_markup = ((quoted - floor_price) / floor_price * 100) if floor_price > 0 else 0.0
 
         try:
+            cur_code = getattr(item, "currency", "USD") or "USD"
+            cur_sym = "৳" if cur_code.upper() == "BDT" else "$"
+            unit_label = getattr(item, "unit", "") or "unit"
             # =================================================================
             # TURN 1: AGENT SCOUT (DATA INVESTIGATOR 🕵️‍♂️)
             # =================================================================
             scout_user_prompt = (
                 f"Line Item: '{item.name}' (Specification: {item.specification})\n"
-                f"Quoted Unit Price: ${quoted:,.2f}\n"
-                f"Verified Wholesale Trading Floor: ${floor_price:,.2f} ({raw_benchmark.price_source})\n"
+                f"Unit of Measure: 1 {unit_label} (Qty: {item.quantity} {unit_label}) | Currency: {cur_code}\n"
+                f"CRITICAL: Evaluate ONLY the unit rate per 1 {unit_label}, NOT total quantity or whole building.\n"
+                f"Quoted Unit Price: {cur_sym}{quoted:,.2f} per {unit_label}\n"
+                f"Verified Wholesale Trading Floor: {cur_sym}{floor_price:,.2f} per {unit_label} ({raw_benchmark.price_source})\n"
                 f"Vendor Markup over Floor: {scout_markup:+.1f}%\n\n"
                 f"Present your aggressive investigative challenge against this line item."
             )
@@ -227,7 +235,7 @@ class MultiAgentPriceCouncil:
                 prompt=scout_user_prompt,
                 system_prompt=SCOUT_AGENT_PROMPT,
                 max_tokens=220,
-                temperature=0.3
+                temperature=0.0
             )
             if not scout_msg or len(scout_msg.strip()) < 10:
                 raise ValueError("Empty response from Scout Agent")
@@ -237,8 +245,8 @@ class MultiAgentPriceCouncil:
             # =================================================================
             fair_ceiling = round(floor_price * 1.25, 2)
             advocate_user_prompt = (
-                f"Line Item: '{item.name}' | Quoted Price: ${quoted:,.2f} | Wholesale Floor: ${floor_price:,.2f}\n"
-                f"Maximum Justifiable Statutory Ceiling (+25% for 15% VAT, 7.5% AIT, overhead, warranty): ${fair_ceiling:,.2f}\n\n"
+                f"Line Item: '{item.name}' (1 {unit_label}) | Quoted Price: {cur_sym}{quoted:,.2f} | Wholesale Floor: {cur_sym}{floor_price:,.2f}\n"
+                f"Maximum Justifiable Statutory Ceiling (+25% for 15% VAT, 7.5% AIT, overhead, warranty): {cur_sym}{fair_ceiling:,.2f}\n\n"
                 f"Agent Scout has issued this challenge:\n\"{scout_msg.strip()}\"\n\n"
                 f"Present your defense explaining what portion is justified by statutory taxes/logistics and whether the quoted price is defensible."
             )
@@ -246,7 +254,7 @@ class MultiAgentPriceCouncil:
                 prompt=advocate_user_prompt,
                 system_prompt=ADVOCATE_AGENT_PROMPT,
                 max_tokens=240,
-                temperature=0.3
+                temperature=0.0
             )
             if not advocate_msg or len(advocate_msg.strip()) < 10:
                 raise ValueError("Empty response from Advocate Agent")
@@ -255,8 +263,9 @@ class MultiAgentPriceCouncil:
             # TURN 3: CHIEF FORENSIC AUDITOR (JUDICIAL ARBITER ⚖️)
             # =================================================================
             auditor_user_prompt = (
-                f"Tender Line Item: '{item.name}' (Qty: {item.quantity})\n"
-                f"Quoted Unit Price: ${quoted:,.2f} | Wholesale Floor: ${floor_price:,.2f}\n\n"
+                f"Tender Line Item: '{item.name}' (Unit: 1 {unit_label}, Qty: {item.quantity}, Currency: {cur_code})\n"
+                f"Quoted Unit Price: {cur_sym}{quoted:,.2f} per {unit_label} | Wholesale Floor: {cur_sym}{floor_price:,.2f} per {unit_label}\n"
+                f"CRITICAL: Issue consensus_price per 1 {unit_label} in {cur_code} (between {cur_sym}{floor_price * 0.9:,.2f} and {cur_sym}{floor_price * 1.5:,.2f}).\n\n"
                 f"[TRIBUNAL RECORD - ARGUMENT 1]\nAgent Scout (Intel): \"{scout_msg.strip()}\"\n\n"
                 f"[TRIBUNAL RECORD - ARGUMENT 2]\nAgent Advocate (Vendor): \"{advocate_msg.strip()}\"\n\n"
                 f"Issue your binding judicial consensus price and official tribunal verdict in the required JSON format."
@@ -265,7 +274,7 @@ class MultiAgentPriceCouncil:
                 prompt=auditor_user_prompt,
                 system_prompt=CHIEF_AUDITOR_PROMPT,
                 max_tokens=260,
-                temperature=0.1
+                temperature=0.0
             )
             if not auditor_resp:
                 raise ValueError("Empty response from Chief Auditor")
@@ -425,8 +434,8 @@ class MultiAgentPriceCouncil:
         try:
             data = json.loads(clean)
             c_price = safe_float(data.get("consensus_price"), default=default_consensus)
-            # Sanity bound: consensus cannot be less than 90% of floor or greater than quoted
-            if c_price < (floor_price * 0.90) or c_price > (floor_price * 2.0):
+            # Strict Sanity Bound: consensus cannot deviate wildly below 90% or above 150% of verified floor
+            if c_price < (floor_price * 0.90) or c_price > (floor_price * 1.50):
                 c_price = default_consensus
             verdict = str(data.get("verdict") or default_verdict).strip()
             ruling = str(data.get("ruling_text") or default_ruling).strip()
@@ -436,5 +445,7 @@ class MultiAgentPriceCouncil:
             price_match = re.search(r'"consensus_price"\s*:\s*([0-9\.]+)', raw_text)
             if price_match:
                 c_price = safe_float(price_match.group(1), default_consensus)
+                if c_price < (floor_price * 0.90) or c_price > (floor_price * 1.50):
+                    c_price = default_consensus
                 return round(c_price, 2), default_verdict, default_ruling
             return default_consensus, default_verdict, default_ruling

@@ -78,7 +78,12 @@ class CivicAuditOrchestrator:
                 "step": "Extracting structured line-items and procurement specifications"
             }
         )
-        if "items" in tender_source_data or any(k in tender_source_data for k in ["line_items", "boq_items"]):
+        if tender_source_data.get("boq_rows"):
+            detected_cur = tender_source_data.get("currency") or self.parser.detect_currency(tender_source_data.get("raw_text", ""))
+            line_items = self.parser.parse_from_boq_rows(tender_source_data["boq_rows"], currency=detected_cur)
+            if not line_items and tender_source_data.get("raw_text"):
+                line_items = self.parser.parse_from_text(tender_source_data["raw_text"])
+        elif "items" in tender_source_data or any(k in tender_source_data for k in ["line_items", "boq_items"]):
             line_items = self.parser.parse_from_json(tender_source_data)
         else:
             raw_text = tender_source_data.get("raw_text", "")
@@ -145,9 +150,10 @@ class CivicAuditOrchestrator:
                 pct_start = int(18 + ((idx - 1) / total_items) * 72)
                 anomalies_so_far = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
 
+                cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                 self.log(
                     "STAGE_2",
-                    f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: ${item.quoted_unit_price:,.2f})...",
+                    f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})...",
                     progress={
                         "percentage": pct_start,
                         "stage": 2,
@@ -160,7 +166,13 @@ class CivicAuditOrchestrator:
                         "anomalies_count": anomalies_so_far
                     }
                 )
-                raw_benchmark = self.verifier.query_benchmark(item.name, item.specification, item.quoted_unit_price)
+                raw_benchmark = self.verifier.query_benchmark(
+                    item.name,
+                    item.specification,
+                    item.quoted_unit_price,
+                    unit=getattr(item, "unit", ""),
+                    currency=getattr(item, "currency", "USD"),
+                )
 
                 self.check_cancel()
                 consensus_price, debate_transcript, summary = MultiAgentPriceCouncil.deliberate(item, raw_benchmark)
@@ -250,7 +262,13 @@ class CivicAuditOrchestrator:
                             "anomalies_count": anomalies_so_far
                         }
                     )
-                    raw_benchmark = self.verifier.query_benchmark(item.name, item.specification, item.quoted_unit_price)
+                    raw_benchmark = self.verifier.query_benchmark(
+                        item.name,
+                        item.specification,
+                        item.quoted_unit_price,
+                        unit=getattr(item, "unit", ""),
+                        currency=getattr(item, "currency", "USD"),
+                    )
                     batch_benchmarks.append(raw_benchmark)
 
                 # Step B: Convene Micro-Batch Multi-Agent Council (single LLM prompt for entire batch)
@@ -339,13 +357,15 @@ class CivicAuditOrchestrator:
             tender_id=tender_id,
             title=title,
             procuring_entity=procuring_entity,
-            findings=findings
+            findings=findings,
+            currency=getattr(line_items[0], "currency", "USD") if line_items else "USD",
         )
 
+        cur_sym = "৳" if getattr(dossier, "currency", "USD") == "BDT" else "$"
         self.log(
             "COMPLETED",
             f"Audit Complete! Overall Risk Score: {dossier.risk_score}/100. "
-            f"Total Taxpayer Funds at Risk: ${dossier.potential_taxpayer_loss:,.2f}",
+            f"Total Taxpayer Funds at Risk: {cur_sym}{dossier.potential_taxpayer_loss:,.2f}",
             dossier,
             progress={
                 "percentage": 100,

@@ -18,6 +18,26 @@ class AnomalyEngineTool:
         debate_transcript: Optional[List[AgentDebateTurn]] = None
     ) -> AnomalyFinding:
         quoted_unit = item.quoted_unit_price
+        if (benchmark.price_source or "").startswith("NO_BENCHMARK") or benchmark.fair_market_unit_price <= 0:
+            return AnomalyFinding(
+                item_id=item.item_id,
+                item_name=item.name,
+                quantity=item.quantity,
+                quoted_unit_price=quoted_unit,
+                quoted_total_price=item.quoted_total_price,
+                fair_market_unit_price=0.0,
+                fair_market_total_price=0.0,
+                variance_unit=0.0,
+                variance_total=0.0,
+                gouging_percentage=0.0,
+                risk_level="UNVERIFIED",
+                audit_notes="Unverified: No authoritative PWD SoR or live market benchmark found for this item.",
+                evidence_source=benchmark.price_source,
+                unit=getattr(item, "unit", ""),
+                currency=getattr(item, "currency", "USD"),
+                debate_transcript=debate_transcript or []
+            )
+
         # Use consensus price if deliberated by the Multi-Agent Council
         fair_unit = consensus_price if consensus_price is not None else benchmark.fair_market_unit_price
         
@@ -58,6 +78,8 @@ class AnomalyEngineTool:
             risk_level=risk_level,
             audit_notes=audit_notes,
             evidence_source=f"{benchmark.price_source} [Multi-Agent Consensus]",
+            unit=getattr(item, "unit", ""),
+            currency=getattr(item, "currency", "USD"),
             debate_transcript=debate_transcript or []
         )
 

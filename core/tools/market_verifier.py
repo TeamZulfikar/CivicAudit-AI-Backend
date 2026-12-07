@@ -479,7 +479,11 @@ class MarketVerifierTool:
             if filtered:
                 return round(statistics.median(filtered), 2)
 
-        # Statistical median clustering fallback (independent of quoted_price)
+        # Statistical median clustering fallback (independent of quoted_price, with extreme project-total guard)
+        if quoted_price > 0:
+            sane_pool = [p for p in prices if p <= max(500.0, quoted_price * 12.0)]
+            if sane_pool:
+                prices = sane_pool
         med = statistics.median(prices)
         if med > 0:
             filtered = [p for p in prices if (med * 0.20) <= p <= (med * 4.0)]
@@ -537,12 +541,16 @@ class MarketVerifierTool:
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for small consumable asset (base ${base:,.2f}).")
                 return False
 
-        # 2. Quoted threshold fallback when item_name was omitted
-        elif quoted_price > 0:
+        # 2. Quoted threshold fallback when item_name was omitted or uncategorized
+        if quoted_price > 0:
             if quoted_price >= 25000.0 and (scraped_price < quoted_price * 0.35 or scraped_price < 8000.0):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for quoted heavy asset (${quoted_price:,.2f}).")
                 return False
             if quoted_price <= 20.0 and (scraped_price > 350.0 or scraped_price > quoted_price * 25.0):
+                return False
+            # Upper Sanity Cap: prevent full-building/project totals (e.g. $110k) matching single-unit items (e.g. $132 grill)
+            if not category_anchor and scraped_price > max(500.0, quoted_price * 12.0):
+                logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected (>12x quoted ${quoted_price:,.2f}; likely project/lot total).")
                 return False
 
         return True
@@ -726,6 +734,73 @@ class MarketVerifierTool:
         return None
 
     @classmethod
+    def _search_obscura(cls, query: str, quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
+        """
+        Obscura Rust Headless Browser (CDP) Live Scraper:
+        Connects to a running `obscura serve --port 9222` instance via Playwright CDP.
+        Fails fast (<0.4s) if Obscura CDP is not running so fallback to Serper is instant.
+        """
+        if not getattr(AuditConfig, "OBSCURA_ENABLED", True):
+            return None
+
+        cdp_url = (getattr(AuditConfig, "OBSCURA_CDP_URL", "") or "http://127.0.0.1:9222").rstrip("/")
+        try:
+            probe = requests.get(f"{cdp_url}/json/version", timeout=0.4)
+            if probe.status_code != 200:
+                return None
+        except Exception:
+            return None
+
+        try:
+            from urllib.parse import quote_plus
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            logger.debug("Playwright not installed; skipping Obscura CDP search.")
+            return None
+
+        search_url = f"https://html.duckduckgo.com/html/?q={quote_plus(f'{query} wholesale price USD')}"
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.connect_over_cdp(cdp_url, timeout=4000)
+                context = browser.contexts[0] if browser.contexts else browser.new_context()
+                page = context.new_page()
+                try:
+                    page.goto(search_url, wait_until="domcontentloaded", timeout=8000)
+                    body_text = page.inner_text("body") or ""
+                finally:
+                    page.close()
+
+                if not body_text.strip():
+                    return None
+
+                if LLMClient.is_available():
+                    try:
+                        snippets = [{"title": f"Obscura Live Scrape: {query}", "body": body_text[:2500]}]
+                        ai_extract = LLMClient.extract_price_from_search_snippets(query, snippets, quoted_price)
+                        if ai_extract and cls._is_price_sane(ai_extract["fair_price"], query, quoted_price):
+                            return {
+                                "fair_price": round(ai_extract["fair_price"], 2),
+                                "source": f"Obscura AI CDP Intel ({ai_extract.get('source_title', 'Live Web')})",
+                                "evidence": search_url,
+                                "confidence": ai_extract["confidence"]
+                            }
+                    except Exception as e:
+                        logger.debug(f"AI price extraction from Obscura skipped: {e}")
+
+                prices = cls._extract_candidate_prices(body_text)
+                fair_price = cls._filter_and_aggregate_prices(prices, query, quoted_price)
+                if fair_price and fair_price > 0:
+                    return {
+                        "fair_price": fair_price,
+                        "source": f"Obscura Headless CDP Intel ({len(prices)} market data points)",
+                        "evidence": search_url,
+                        "confidence": 0.92
+                    }
+        except Exception as e:
+            logger.debug(f"Obscura CDP search skipped: {e}")
+        return None
+
+    @classmethod
     def _search_live_web_price(cls, query: Union[str, List[str]], quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
         if not query:
             return None
@@ -736,49 +811,102 @@ class MarketVerifierTool:
         else:
             query_list = [str(query)]
 
+        priority = getattr(AuditConfig, "SEARCH_PRIORITY", "obscura_first").lower()
+        if priority == "serper_first":
+            providers = [cls._search_serper, cls._search_obscura, cls._search_duckduckgo, cls._search_tavily]
+        else:
+            providers = [cls._search_obscura, cls._search_serper, cls._search_duckduckgo, cls._search_tavily]
+
         for q in query_list[:2]:
             if not q or not str(q).strip():
                 continue
             cleaned_q = str(q).strip()
-            res = cls._search_duckduckgo(cleaned_q, quoted_price)
-            if res:
-                return res
-
-            res = cls._search_serper(cleaned_q, quoted_price)
-            if res:
-                return res
-
-            res = cls._search_tavily(cleaned_q, quoted_price)
-            if res:
-                return res
+            for search_fn in providers:
+                res = search_fn(cleaned_q, quoted_price)
+                if res:
+                    return res
 
         return None
+
+    @classmethod
+    def _match_pwd_sor(
+        cls,
+        item_name: str,
+        specification: str = "",
+        unit: str = "",
+        zone: str = "dhaka",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Matches a BoQ item against the Bangladesh PWD Schedule of Rates 2022
+        (4,147 civil + 2,954 E/M items, zone-aware, unit-convertible).
+        """
+        try:
+            import sys
+            sor_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_sor")
+            if sor_dir not in sys.path:
+                sys.path.insert(0, sor_dir)
+            from sor_matcher import match_sor
+            desc = item_name.strip()
+            if specification and specification.lower() not in desc.lower() and not specification.lower().startswith("standard"):
+                desc = f"{desc} {specification}".strip()
+            return match_sor(desc, unit_column=unit or None, zone=zone or "dhaka", sor_path=None)
+        except Exception as e:
+            logger.debug(f"PWD SoR match skipped: {e}")
+            return None
 
     @classmethod
     def query_benchmark(
         cls,
         item_name: str,
         specification: str = "",
-        quoted_unit_price: float = 0.0
+        quoted_unit_price: float = 0.0,
+        unit: str = "",
+        currency: str = "USD",
+        zone: str = "",
     ) -> MarketBenchmark:
         """
         Pure Real-Time Audit Resolution:
+        0. Match against Bangladesh PWD Schedule of Rates 2022 (for BDT/civil/E&M works).
         1. Formulate AI-optimized search queries (stripping codes, test tags, parenthetical noise, fusing specifications).
-        2. Query Live Web Search (DuckDuckGo Lite -> Serper -> Tavily) with Multi-Pack Price Normalization.
+        2. Query Live Web Search (Obscura CDP <-> Serper -> DuckDuckGo -> Tavily) with Multi-Pack Normalization.
         3. Match against Master Procurement Wholesale Schedules with Outlier Magnitude Collision Protection.
-        4. Engage LLM Semantic Category Resolution only as targeted fallback for unresolved items.
-        (Zero Caching - guarantees 100% fresh, contemporaneous pricing per legal requirements)
+        4. Engage LLM Semantic Category Resolution only as targeted fallback.
+        5. Honest NO_BENCHMARK if unresolved (never invents quoted * 0.85).
         """
+        cur = (currency or "USD").strip().upper()
+        is_bdt = cur in ("BDT", "TK", "TAKA", "৳")
+        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+        active_zone = zone or getattr(AuditConfig, "DEFAULT_ZONE", "dhaka")
+        quoted_usd = (quoted_unit_price / fx) if (is_bdt and quoted_unit_price > 0) else quoted_unit_price
+
+        # 0. PWD Schedule of Rates 2022 (Authoritative ONLY for BDT / Bangladesh PWD tenders)
+        if is_bdt:
+            sor_match = cls._match_pwd_sor(item_name, specification, unit=unit, zone=active_zone)
+            if sor_match and sor_match.get("fair_bdt", 0) > 0:
+                fair_bdt = float(sor_match["fair_bdt"])
+                cat_label = "E/M" if sor_match.get("catalogue") == "em" else "Civil"
+                return MarketBenchmark(
+                    item_name=item_name,
+                    fair_market_unit_price=round(fair_bdt, 2),
+                    price_source=f"PWD SoR 2022 ({cat_label}) {sor_match['code']} [{sor_match.get('zone_label', active_zone)}]",
+                    confidence_score=min(0.98, max(0.80, float(sor_match.get("score", 0.90)))),
+                    evidence_url="https://pwd.gov.bd/schedule-of-rates",
+                    historical_benchmark_range=sor_match.get("evidence", "PWD SoR 2022")[:180],
+                )
+
         search_queries = cls.get_optimized_queries(item_name, specification)
         primary_query = search_queries[0] if search_queries else item_name
 
-        # 1. Try Fresh Real-Time Web Search First with AI Multi-Query
-        live_result = cls._search_live_web_price(search_queries, quoted_unit_price)
-        if live_result and cls._is_price_sane(live_result["fair_price"], item_name, quoted_unit_price):
+        # 1. Try Fresh Real-Time Web Search First with AI Multi-Query (prices in USD)
+        live_result = cls._search_live_web_price(search_queries, quoted_usd)
+        if live_result and cls._is_price_sane(live_result["fair_price"], item_name, quoted_usd):
+            fair_usd = float(live_result["fair_price"])
+            fair_out = round(fair_usd * fx, 2) if is_bdt else round(fair_usd, 2)
+            src = live_result["source"] + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
             return MarketBenchmark(
                 item_name=item_name,
-                fair_market_unit_price=live_result["fair_price"],
-                price_source=live_result["source"],
+                fair_market_unit_price=fair_out,
+                price_source=src,
                 confidence_score=live_result["confidence"],
                 evidence_url=live_result["evidence"],
                 historical_benchmark_range="Fresh Live Web Extract"
@@ -788,7 +916,6 @@ class MarketVerifierTool:
         combined_text = f"{' '.join(search_queries)} {item_name} {specification}".lower()
         best_match = None
 
-        # Flatten and sort keywords by length descending so longer/specific phrases match first
         all_keyword_rules = []
         for category_key, meta in cls.BENCHMARK_INDEX.items():
             for kw in meta["keywords"]:
@@ -798,22 +925,23 @@ class MarketVerifierTool:
         for kw, meta in all_keyword_rules:
             if re.search(r'\b' + re.escape(kw) + r'\b', combined_text):
                 base_price = meta["base_fair_price"]
-                # Keyword Collision Magnitude Guard:
-                if quoted_unit_price > 5000.0 and base_price < 200.0:
+                if quoted_usd > 5000.0 and base_price < 200.0:
                     continue
-                if quoted_unit_price >= 100.0 and base_price < 20.0 and "cord" not in item_name.lower():
+                if quoted_usd >= 100.0 and base_price < 20.0 and "cord" not in item_name.lower():
                     continue
-                if quoted_unit_price > 0 and quoted_unit_price < 20.0 and base_price > 500.0:
+                if quoted_usd > 0 and quoted_usd < 20.0 and base_price > 500.0:
                     continue
                 best_match = meta
                 break
 
         if best_match:
-            base_price = best_match["base_fair_price"]
+            base_usd = float(best_match["base_fair_price"])
+            fair_out = round(base_usd * fx, 2) if is_bdt else base_usd
+            src = best_match["source"] + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
             return MarketBenchmark(
                 item_name=item_name,
-                fair_market_unit_price=base_price,
-                price_source=best_match["source"],
+                fair_market_unit_price=fair_out,
+                price_source=src,
                 confidence_score=0.96,
                 evidence_url=best_match["evidence"],
                 historical_benchmark_range=best_match["range"]
@@ -825,34 +953,37 @@ class MarketVerifierTool:
             if semantic_meta and isinstance(semantic_meta, dict):
                 search_term = str(semantic_meta.get("search_term") or primary_query).strip()
                 if search_term:
-                    live_result = cls._search_live_web_price(search_term, quoted_unit_price)
-                if live_result and cls._is_price_sane(live_result["fair_price"], item_name, quoted_unit_price):
+                    live_result = cls._search_live_web_price(search_term, quoted_usd)
+                if live_result and cls._is_price_sane(live_result["fair_price"], item_name, quoted_usd):
+                    fair_usd = float(live_result["fair_price"])
+                    fair_out = round(fair_usd * fx, 2) if is_bdt else round(fair_usd, 2)
+                    src = f"AI Semantic: {live_result['source']}" + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
                     return MarketBenchmark(
                         item_name=item_name,
-                        fair_market_unit_price=live_result["fair_price"],
-                        price_source=f"AI Semantic: {live_result['source']}",
+                        fair_market_unit_price=fair_out,
+                        price_source=src,
                         confidence_score=live_result["confidence"],
                         evidence_url=live_result["evidence"],
                         historical_benchmark_range="Fresh Semantic Web Search"
                     )
                 elif semantic_meta and safe_float(semantic_meta.get("estimated_fair_price_usd"), 0.0) > 0:
-                    ai_est = safe_float(semantic_meta.get("estimated_fair_price_usd"))
+                    ai_usd = safe_float(semantic_meta.get("estimated_fair_price_usd"))
+                    fair_out = round(ai_usd * fx, 2) if is_bdt else ai_usd
                     return MarketBenchmark(
                         item_name=item_name,
-                        fair_market_unit_price=ai_est,
-                        price_source="AI Live Catalog Estimation",
+                        fair_market_unit_price=fair_out,
+                        price_source="AI Live Catalog Estimation" + (f" [Converted @ ৳{fx}/USD]" if is_bdt else ""),
                         confidence_score=0.86,
                         evidence_url="https://civicaudit.ai/llm-resolver",
                         historical_benchmark_range="LLM Market Resolution"
                     )
 
-        # 4. Fallback Default Baseline
-        default_price = quoted_unit_price * 0.85 if quoted_unit_price > 0 else 200.0
+        # 4. Honest NO_BENCHMARK (Never invent a fake quoted * 0.85 floor)
         return MarketBenchmark(
             item_name=item_name,
-            fair_market_unit_price=round(default_price, 2),
-            price_source="Standard Municipal Reference Baseline (Estimated)",
-            confidence_score=0.75,
-            evidence_url="https://civicaudit.internal/procurement-database",
-            historical_benchmark_range="Estimated commercial tier"
+            fair_market_unit_price=0.0,
+            price_source="NO_BENCHMARK (Unverified - No Authoritative SoR or Market Match)",
+            confidence_score=0.0,
+            evidence_url="",
+            historical_benchmark_range="Unverified"
         )

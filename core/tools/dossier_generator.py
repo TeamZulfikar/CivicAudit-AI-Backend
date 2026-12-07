@@ -17,13 +17,20 @@ class DossierGeneratorTool:
         tender_id: str,
         title: str,
         procuring_entity: str,
-        findings: List[AnomalyFinding]
+        findings: List[AnomalyFinding],
+        currency: str = "USD",
     ) -> AuditDossier:
+        if findings and any(getattr(f, "currency", "USD") == "BDT" for f in findings):
+            currency = "BDT"
+        curr_sym = "৳" if currency == "BDT" else AuditConfig.DEFAULT_CURRENCY
+
         total_quoted = sum(f.quoted_total_price for f in findings)
         total_fair = sum(f.fair_market_total_price for f in findings)
         taxpayer_loss = sum(f.variance_total for f in findings)
-        
-        overall_gouging = ((total_quoted - total_fair) / total_fair * 100) if total_fair > 0 else 0.0
+
+        verified_quoted = sum(f.quoted_total_price for f in findings if f.risk_level != "UNVERIFIED" and f.fair_market_total_price > 0)
+        verified_fair = sum(f.fair_market_total_price for f in findings if f.risk_level != "UNVERIFIED" and f.fair_market_total_price > 0)
+        overall_gouging = ((verified_quoted - verified_fair) / verified_fair * 100) if verified_fair > 0 else 0.0
         risk_score = AnomalyEngineTool.calculate_overall_risk_score(findings)
         
         if risk_score >= 70:
@@ -53,7 +60,7 @@ class DossierGeneratorTool:
             f"The forensic audit of tender '{title}' (ID: {tender_id}) conducted by CivicAudit AI reveals "
             f"an overall price inflation index of {overall_gouging:.1f}%. Out of {len(findings)} audited line-items, "
             f"{sum(1 for f in findings if f.risk_level == 'CRITICAL_RED_FLAG')} items were flagged as CRITICAL PRICE GOUGING. "
-            f"The total potential loss to public funds is estimated at {AuditConfig.DEFAULT_CURRENCY}{taxpayer_loss:,.2f}."
+            f"The total potential loss to public funds is estimated at {curr_sym}{taxpayer_loss:,.2f}."
         )
 
         return AuditDossier(
@@ -61,6 +68,7 @@ class DossierGeneratorTool:
             title=title,
             procuring_entity=procuring_entity,
             submission_date=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            currency=currency,
             total_quoted_budget=total_quoted,
             fair_market_estimated_budget=total_fair,
             potential_taxpayer_loss=taxpayer_loss,
@@ -75,7 +83,7 @@ class DossierGeneratorTool:
 
     @staticmethod
     def render_markdown(dossier: AuditDossier) -> str:
-        curr = AuditConfig.DEFAULT_CURRENCY
+        curr = "৳" if getattr(dossier, "currency", "USD") == "BDT" else AuditConfig.DEFAULT_CURRENCY
         overall_sign = "+" if dossier.overall_gouging_index > 0 else ""
         
         # Calculate genuine SHA-256 integrity hash across findings and totals

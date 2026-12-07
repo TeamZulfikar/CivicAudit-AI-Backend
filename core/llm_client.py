@@ -128,7 +128,7 @@ class LLMClient:
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt}
                 ],
-                "temperature": 0.1,
+                "temperature": 0.0,
                 "max_tokens": 2048
             }
             try:
@@ -180,7 +180,7 @@ class LLMClient:
                         {"role": "system", "content": system_instruction},
                         {"role": "user", "content": prompt}
                     ],
-                    temperature=0.1,
+                    temperature=0.0,
                     max_tokens=2048
                 )
                 cls._groq_active_key_index = idx
@@ -216,7 +216,7 @@ class LLMClient:
                             {"role": "system", "content": system_instruction},
                             {"role": "user", "content": prompt}
                         ],
-                        temperature=0.1,
+                        temperature=0.0,
                         max_tokens=2048
                     )
                     cls._groq_active_key_index = idx
@@ -257,7 +257,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1,
+            "temperature": 0.0,
             "max_tokens": 2048
         }
         try:
@@ -282,7 +282,7 @@ class LLMClient:
         headers = {"Content-Type": "application/json"}
         payload = {
             "contents": [{"parts": [{"text": f"{system_instruction}\n\n{prompt}"}]}],
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048}
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048}
         }
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=8.0)
@@ -310,7 +310,7 @@ class LLMClient:
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.1
+                temperature=0.0
             )
             return completion.choices[0].message.content
         except Exception as e:
@@ -366,7 +366,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1
+            "temperature": 0.0
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=8.0)
@@ -392,7 +392,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1
+            "temperature": 0.0
         }
         try:
             resp = requests.post(url, json=payload, timeout=10.0)
@@ -423,7 +423,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1
+            "temperature": 0.0
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=8.0)

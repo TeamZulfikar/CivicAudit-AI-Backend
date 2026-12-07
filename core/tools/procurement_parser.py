@@ -60,9 +60,9 @@ class ProcurementParserTool:
             spec = str(it.get("specification") or it.get("specs") or "Standard commercial specification").strip()
             spec = re.sub(r'^["\'\{\}\:\,\s]+|["\'\{\}\:\,\s]+$', '', spec).strip()
             category = str(it.get("category") or "General Goods").strip()
-            quantity = safe_int(it.get("quantity", 1), default=1)
+            quantity = safe_float(it.get("quantity", 1), default=1.0)
             if quantity <= 0:
-                quantity = 1
+                quantity = 1.0
             
             unit_price = safe_float(it.get("quoted_unit_price") or it.get("unit_price") or it.get("rate") or 0.0)
             total_price = safe_float(it.get("quoted_total_price") or it.get("total_price") or it.get("amount") or 0.0)
@@ -86,9 +86,110 @@ class ProcurementParserTool:
                 category=category,
                 quantity=quantity,
                 quoted_unit_price=unit_price,
-                quoted_total_price=total_price
+                quoted_total_price=total_price,
+                unit=str(it.get("unit") or it.get("unit_raw") or "").strip(),
             ))
         return items
+
+    @staticmethod
+    def detect_currency(text: str) -> str:
+        """
+        Detects whether a tender document is priced in BDT (৳) or USD ($).
+        Defaults to USD unless explicit BDT/Taka/PWD signals outweigh USD signals.
+        """
+        if not text:
+            return "USD"
+        bdt_hits = len(re.findall(r'৳|\bBDT\b|\bTaka\b|\bTk\.?\b|\bPWD\b|গণপূর্ত|টাকা', text, re.IGNORECASE))
+        usd_hits = len(re.findall(r'\$\s*\d|\bUSD\b|\bUS\$|\(\$\)', text, re.IGNORECASE))
+        if bdt_hits > usd_hits:
+            return "BDT"
+        return "USD"
+
+    @staticmethod
+    def parse_from_boq_rows(rows: List[Dict[str, Any]], currency: str = "USD") -> List[ProcurementLineItem]:
+        """
+        Build ProcurementLineItem objects from table-aware boq_parser.parse_file() rows:
+        {sl, description, unit_raw, qty, rate_bdt, amount_bdt, page, duplicate_of?}.
+        Skips duplicate schedule copies and preserves float quantities.
+        """
+        items: List[ProcurementLineItem] = []
+        seen_ids: Dict[str, int] = {}
+        for idx, r in enumerate(rows, 1):
+            if not isinstance(r, dict):
+                continue
+            if r.get("duplicate_of"):
+                continue
+            desc = str(r.get("description") or "").strip()
+            if not desc:
+                continue
+            # Strip leaked "Rate in words" fragments from adjacent PDF column (e.g. "(Three hundred Fifty...")
+            desc = re.sub(
+                r'\(\s*(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
+                r'thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|'
+                r'thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lac|lakh|crore)\b[^)]*$',
+                '',
+                desc,
+                flags=re.IGNORECASE,
+            ).strip()
+            if not desc:
+                continue
+            sl = str(r.get("sl") or "").strip()
+            item_id = sl or f"BOQ-{idx:03d}"
+            if item_id in seen_ids:
+                seen_ids[item_id] += 1
+                item_id = f"{item_id}#{seen_ids[item_id]}"
+            else:
+                seen_ids[item_id] = 1
+
+            qty = safe_float(r.get("qty"), default=1.0)
+            if qty <= 0:
+                qty = 1.0
+            unit_price = safe_float(r.get("rate_bdt"), default=0.0)
+            total_price = safe_float(r.get("amount_bdt"), default=0.0)
+            if unit_price <= 0 and total_price > 0:
+                unit_price = round(total_price / qty, 2)
+            elif total_price <= 0 and unit_price > 0:
+                total_price = round(unit_price * qty, 2)
+
+            if unit_price > 0 or total_price > 0:
+                items.append(ProcurementLineItem(
+                    item_id=item_id,
+                    name=desc,
+                    specification=desc,
+                    category="General Goods",
+                    quantity=qty,
+                    quoted_unit_price=unit_price,
+                    quoted_total_price=total_price,
+                    unit=str(r.get("unit_raw") or "").strip(),
+                    currency=currency or "USD",
+                ))
+        return items
+
+    @staticmethod
+    def parse_pdf_bytes(file_bytes: bytes) -> List[Dict[str, Any]]:
+        """
+        Extract structured BoQ rows from PDF bytes using table-aware boq_parser.
+        Returns raw row dicts (or [] if parsing fails or yields no rows).
+        """
+        import os
+        import tempfile
+        from core.tools.boq_parser import parse_file as boq_parse_file
+
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                tf.write(file_bytes)
+                tmp_path = tf.name
+            parsed = boq_parse_file(tmp_path)
+            return list(parsed.get("items") or [])
+        except Exception:
+            return []
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     @staticmethod
     def parse_from_csv(csv_path_or_buffer: Union[str, Path, io.StringIO, Any]) -> List[ProcurementLineItem]:
@@ -265,7 +366,8 @@ class ProcurementParserTool:
                             category=category,
                             quantity=qty,
                             quoted_unit_price=unit_price,
-                            quoted_total_price=total_price
+                            quoted_total_price=total_price,
+                            currency=ProcurementParserTool.detect_currency(raw_text),
                         ))
                 except Exception:
                     continue
