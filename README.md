@@ -34,20 +34,21 @@ Configurable via `COUNCIL_MODE` in `.env`, the Web UI Settings Modal, or the CLI
 2. **`hybrid` (Intelligent Adaptive Mode):** Suspected price-gouging items trigger full LLM tribunal debates; compliant items pass via millisecond statutory formulas (saving tokens and latency).
 3. **`deterministic` (Statutory Fallback Mode):** High-speed zero-token mathematical formula calculation, ensuring the system functions flawlessly even in air-gapped environments or API timeouts.
 
-### 2. ⚡ Zero-Cache Contemporaneous Web Telemetry
-In forensic jurisprudence, audits based on stale cached databases are easily dismissed in court. CivicAudit AI performs **fresh, uncached live web inquiries** using a 4-tier waterfall:
-$$\text{DuckDuckGo Lite (Free Live)} \longrightarrow \text{Serper.dev (Google Shopping)} \longrightarrow \text{Tavily AI} \longrightarrow \text{Forensic Benchmark Index}$$
+### 2. ⚡ Zero-Cache Contemporaneous Web Telemetry + Obscura CDP
+In forensic jurisprudence, audits based on stale cached databases are easily dismissed in court. CivicAudit AI supports **fresh, uncached live web inquiries** with configurable search priority (`SEARCH_PRIORITY=obscura_first` or `serper_first`):
+$$\text{Obscura Rust CDP} \longleftrightarrow \text{Serper.dev (Google Shopping)} \longrightarrow \text{DuckDuckGo Lite} \longrightarrow \text{Tavily AI}$$
+- **BDT / USD Auto-Detection & PWD SoR 2022:** Automatically detects whether a tender is priced in **BDT (`৳`)** or **USD (`$`)**. BDT tenders are matched first against **Bangladesh PWD Schedule of Rates 2022** (`core/tools/engine_sor/`: 4,147 civil + 2,954 E/M items, zone-aware), while live USD web prices are converted at `FX_BDT_PER_USD` (`124.75`). Unresolved items are honestly flagged as `NO_BENCHMARK` / `UNVERIFIED` instead of synthetic estimates.
 
-### 3. 🛡️ Forensic Price Sanity Guard
-Industrial assets (e.g., \$58,000 hydraulic excavators, road rollers, dump trucks) often produce search results containing \$6,000 toy mini-models or 20-year-old scrap parts. Our proprietary Sanity Guard enforces:
-$$\text{For Assets } \ge \$25,000 \implies \text{Scraped Rate must be } \ge \text{Quoted} \times 0.35$$
-Accessory noise and toy models are automatically discarded, guaranteeing realistic forensic baselines.
+### 3. 🛡️ Forensic Price Sanity Guard & Multi-Pack Normalization
+Industrial assets (e.g., \$58,000 hydraulic excavators) often match \$6,000 toy mini-models, while single-unit consumables (e.g., 2m Cat6 patch cords) match multi-pack boxes ("Box of 25") or full-building project totals. Our Sanity Guard enforces:
+- **Multi-Pack Scaling:** Detects `"Box of 25"`, `"10-pack"`, etc., and divides by pack count to compute true single-unit floors.
+- **Lower & Upper Sanity Caps:** Rejects mini-models/salvage (`< 35%` on assets $\ge \$25\text{k}$) and project/lot totals (`> 12x` quoted on uncategorized items), with Chief Auditor consensus strictly bounded to `[0.9x, 1.5x]` of the verified floor at `temperature=0.0`.
 
 ### 4. 📂 Universal Multi-Format Document Ingestion
 Equipped with a zero-crash extraction pipeline that processes:
-- **PDF Documents:** Native text extraction and table analysis via `pdfplumber` / `pypdf`.
-- **Excel & CSV Spreadsheets:** Header-agnostic, two-pass column discovery separating `Item ID` (`CIV-049`) from `Product Name` (`20-Ton Hydraulic Excavator`).
-- **Unstructured / OCR Text:** AI semantic decomposition for scanned paper dockets.
+- **Table-Aware BoQ PDFs (`core/tools/boq_parser.py`):** Uses `pdfplumber` with English + Bengali header/digit (`০-৯`) recognition, multi-line/cross-page continuation joins, PG3 junk filtering, fractional (`float`) quantities, and Rate-in-Words column-bleed stripping.
+- **Excel & CSV Spreadsheets:** Zero-token Pandas ingestion with header auto-detection and automatic **Unit vs. Total Price** reconciliation.
+- **JSON & Unstructured / OCR Text:** Direct structured JSON ingestion and resilient object-level LLM recovery for messy/scanned paper dockets.
 
 ### 5. 🧠 Universal Multi-Provider AI Cascade
 - Integrated with **OpenRouter Free Tier** (automatically cycling through `openrouter/free`, `llama-3.3-70b`, `gemini-2.0-flash`, `qwen-2.5`).
@@ -162,7 +163,8 @@ civicaudit-ai/
 │   ├── test_openrouter.py
 │   ├── test_orchestrator.py
 │   ├── test_procurement_parser.py
-│   └── test_real_world_domain_fixes.py
+│   ├── test_real_world_domain_fixes.py
+│   └── test_audit_overhaul.py    # BoQ PDF, BDT/USD, Obscura+Serper & sanity guard tests
 └── ui/
     └── app.py                    # Streamlit alternate dashboard
 ```
@@ -174,14 +176,15 @@ civicaudit-ai/
 ### 1. Prerequisites
 - **Python 3.11+** installed on your system.
 - Git.
+- *(Optional, for Obscura headless CDP search)* `obscura` binary ([h4ckf0r0day/obscura Releases](https://github.com/h4ckf0r0day/obscura/releases)) + `pip install playwright`.
 
 ### 2. Installation
 ```bash
 # Clone the repository
-git clone https://github.com/sifathossen369/CivicAudit-AI.git
-cd CivicAudit-AI
+git clone https://github.com/TeamZulfikar/CivicAudit-AI-Backend.git
+cd CivicAudit-AI-Backend
 
-# Install production dependencies
+# Install production dependencies (includes pdfplumber for table-aware PDF BoQs)
 pip install -r requirements.txt
 ```
 
@@ -190,13 +193,17 @@ pip install -r requirements.txt
 # Copy the environment template
 cp .env.example .env
 ```
-*(Optional)* Add your **OpenRouter**, **Groq**, or **Google Gemini** API keys to `.env`. Alternatively, configure them on the fly directly inside the Web Dashboard!
+*(Optional)* Add your **OpenRouter**, **Groq**, **Serper**, or **Google Gemini** API keys to `.env`, and configure search priority (`SEARCH_PRIORITY=obscura_first` or `serper_first`) and `FX_BDT_PER_USD=124.75`. Alternatively, configure keys on the fly directly inside the Web Dashboard!
 
-### 4. Run the Web Dashboard
+### 4. Run the Web Backend (and Optional Obscura CDP)
 ```bash
-python web_server.py
+# Optional Terminal 1: Start Obscura Rust Headless Browser on port 9222
+obscura serve --port 9222
+
+# Terminal 2: Start FastAPI Backend on port 8000
+python -m uvicorn web_server:app --host 127.0.0.1 --port 8000 --reload
 ```
-Open your browser and navigate to **[http://127.0.0.1:8000](http://127.0.0.1:8000)**.
+API available at **[http://127.0.0.1:8000](http://127.0.0.1:8000)** (connect with `CivicAudit-AI-Frontend` on `http://localhost:3000`).
 - **Upload File:** Drag & drop any tender PDF, Excel (`.xlsx`), CSV, or JSON.
 - **Paste Raw Text:** Paste unformatted Bill of Quantities text.
 - **Preloaded Dockets:** Click to audit sample municipal dockets instantly.
