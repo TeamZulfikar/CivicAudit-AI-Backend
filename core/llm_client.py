@@ -630,45 +630,57 @@ class LLMClient:
         cls,
         product_query: str,
         snippets: List[Dict[str, str]],
-        quoted_unit_price: float = 0.0
+        quoted_unit_price: float = 0.0,
+        unit: str = "",
+        currency: str = "USD",
     ) -> Optional[Dict[str, Any]]:
         """
-        AI Forensic Price Scraper / Evaluator:
-        Reads web search titles and snippets (from DuckDuckGo / Serper / Tavily) to extract the
-        genuine commercial/wholesale single-unit price in USD.
-        Filters out delivery fees, accessories, monthly installments, or MSRP anchors.
+        AI Forensic Browser Page & Search Evaluator:
+        Reads live browser DOM extracts (from Obscura Deep Browser visits across real sites)
+        or search snippets to extract the genuine single-unit commercial/wholesale price
+        in the exact target currency (BDT or USD) and unit of measure.
         """
         if not cls.is_available() or not snippets:
             return None
 
+        target_cur = (currency or "USD").upper()
+        cur_sym = "৳" if target_cur == "BDT" else "$"
+        unit_label = unit or "single unit"
+
         system_instruction = (
-            "You are a forensic commercial procurement price auditor. "
-            "You are given search result snippets from wholesale and retail suppliers for a specific product. "
-            "Extract the genuine single-unit commercial or wholesale purchase price in USD.\n"
-            "Strict Guidelines:\n"
-            "1. Ignore shipping/delivery fees, accessory add-ons, monthly lease/installment amounts, and discount savings.\n"
-            "2. Extract the price for 1 unit (e.g. if price is per box of 10, calculate price for 1 unit if stated).\n"
-            "3. Reject irrelevant items, replacement spare parts, or toys/mini models.\n"
-            "Return strictly JSON with keys:\n"
-            "- 'extracted_price': float (or null if no genuine price is found)\n"
-            "- 'confidence': float (between 0.70 and 0.98)\n"
-            "- 'source_title': str (the title of the source where the price was found)"
+            "You are a forensic commercial procurement price auditor reading live web browser pages.\n"
+            f"Target Currency: {target_cur} ({cur_sym}) | Target Unit: 1 {unit_label}.\n"
+            "Extract the genuine COMMERCIAL / WHOLESALE SINGLE-UNIT purchase price from the inspected web pages.\n"
+            "Strict Forensic Rules:\n"
+            f"1. Match ONLY the exact product/material and compute the price for ONE ({unit_label}), NOT full-building costs, multi-pack boxes, or accessories.\n"
+            "2. Multi-Pack Rule: If a listing states a pack/box quantity (e.g., 'Box of 25 for $50.99' or '50kg bag for ৳550'), divide to get the price for 1 requested unit if unit matches.\n"
+            "3. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
+            f"4. Currency Rule: Prefer prices already listed in {target_cur}. Report which currency the price was printed in ('BDT' or 'USD') under 'extracted_currency'.\n"
+            "Return STRICTLY JSON with keys:\n"
+            "- 'extracted_price': float (numeric price for 1 unit in 'extracted_currency', or null if no trustworthy match)\n"
+            "- 'extracted_currency': str ('BDT' or 'USD')\n"
+            "- 'confidence': float (0.70 to 0.98)\n"
+            "- 'source_title': str (site/product title where price was verified)\n"
+            "- 'source_url': str (URL from the inspected pages, if provided)"
         )
 
         formatted_snippets = []
-        for idx, s in enumerate(snippets[:5], 1):
+        for idx, s in enumerate(snippets[:6], 1):
             title = s.get("title", "")
+            url = s.get("url", "")
             snippet = s.get("body", "") or s.get("snippet", "")
             if title or snippet:
-                formatted_snippets.append(f"Result {idx}: [{title}] - {snippet}")
+                url_part = f" (URL: {url})" if url else ""
+                formatted_snippets.append(f"Source {idx}: [{title}]{url_part}\n{snippet[:1800]}")
 
         if not formatted_snippets:
             return None
 
         prompt = (
-            f"Product: {product_query}\n"
-            f"Tender Quoted Unit Price: ${quoted_unit_price:,.2f}\n"
-            f"Search Snippets:\n" + "\n".join(formatted_snippets)
+            f"Product / Item: {product_query}\n"
+            f"Required Unit: 1 {unit_label} | Required Currency: {target_cur}\n"
+            f"Tender Quoted Unit Price: {cur_sym}{quoted_unit_price:,.2f}\n\n"
+            f"Inspected Browser Pages / Snippets:\n" + "\n---\n".join(formatted_snippets)
         )
 
         raw_res = cls.complete(prompt, system_instruction)
@@ -687,10 +699,15 @@ class LLMClient:
             if isinstance(data, dict):
                 price = safe_float(data.get("extracted_price"), 0.0)
                 if price > 0.0:
+                    ext_cur = str(data.get("extracted_currency") or target_cur).strip().upper()
+                    if ext_cur not in ("BDT", "USD"):
+                        ext_cur = target_cur
                     return {
                         "fair_price": price,
+                        "extracted_currency": ext_cur,
                         "confidence": min(0.98, max(0.70, safe_float(data.get("confidence"), 0.92))),
-                        "source_title": str(data.get("source_title", "Live Commercial Web Listing"))
+                        "source_title": str(data.get("source_title", "Live Commercial Web Page")),
+                        "source_url": str(data.get("source_url", "")),
                     }
         except Exception as e:
             logger.warning(f"Failed to parse LLM price extraction: {e}")

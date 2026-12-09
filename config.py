@@ -106,9 +106,10 @@ class AuditConfig:
     CUSTOM_LLM_API_KEY: str = os.getenv("CUSTOM_LLM_API_KEY", "")
     CUSTOM_LLM_MODEL: str = os.getenv("CUSTOM_LLM_MODEL", "")
 
-    # Live Search Engine API Keys & Priority (obscura_first | serper_first)
-    SEARCH_PRIORITY: str = os.getenv("SEARCH_PRIORITY", "obscura_first").lower()
+    # Live Search Engine API Keys & Priority (obscura_only | obscura_first | serper_first)
+    SEARCH_PRIORITY: str = os.getenv("SEARCH_PRIORITY", "obscura_only").lower()
     OBSCURA_ENABLED: bool = os.getenv("OBSCURA_ENABLED", "true").lower() in ("true", "1", "yes")
+    OBSCURA_STRICT: bool = os.getenv("OBSCURA_STRICT", "false").lower() in ("true", "1", "yes")
     OBSCURA_CDP_URL: str = os.getenv("OBSCURA_CDP_URL", "http://127.0.0.1:9222")
     TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "")
     SERPER_API_KEY: str = os.getenv("SERPER_API_KEY", "")

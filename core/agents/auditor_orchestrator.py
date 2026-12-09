@@ -78,8 +78,17 @@ class CivicAuditOrchestrator:
                 "step": "Extracting structured line-items and procurement specifications"
             }
         )
+        explicit_cur = str(tender_source_data.get("currency") or "").strip().upper()
+        if explicit_cur not in ("BDT", "USD"):
+            explicit_cur = ""
+
         if tender_source_data.get("boq_rows"):
-            detected_cur = tender_source_data.get("currency") or self.parser.detect_currency(tender_source_data.get("raw_text", ""))
+            meta_ctx = f"{tender_id} {title} {procuring_entity} {tender_source_data.get('filename', '')}"
+            detected_cur = explicit_cur or self.parser.detect_currency(
+                tender_source_data.get("raw_text", ""),
+                boq_rows=tender_source_data.get("boq_rows"),
+                metadata_text=meta_ctx,
+            )
             line_items = self.parser.parse_from_boq_rows(tender_source_data["boq_rows"], currency=detected_cur)
             if not line_items and tender_source_data.get("raw_text"):
                 line_items = self.parser.parse_from_text(tender_source_data["raw_text"])
@@ -101,6 +110,16 @@ class CivicAuditOrchestrator:
                     line_items = self.parser.parse_from_text(raw_text)
             else:
                 line_items = self.parser.parse_from_text(raw_text)
+
+        # Enforce explicit currency mode (BDT or USD) selected by user when provided
+        if explicit_cur:
+            for item in line_items:
+                item.currency = explicit_cur
+        elif line_items and tender_source_data.get("raw_text"):
+            inferred_cur = self.parser.detect_currency(tender_source_data.get("raw_text", ""))
+            if inferred_cur == "BDT":
+                for item in line_items:
+                    item.currency = "BDT"
 
         total_items = max(1, len(line_items))
         self.log(

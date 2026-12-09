@@ -144,7 +144,7 @@ def test_search_priority_obscura_first_and_serper_fallback(monkeypatch):
     from config import AuditConfig
     call_order = []
 
-    def fake_obscura(q, quoted=0.0):
+    def fake_obscura(q, quoted=0.0, **kwargs):
         call_order.append("obscura")
         return None
 
@@ -165,7 +165,7 @@ def test_search_priority_serper_first(monkeypatch):
     from config import AuditConfig
     call_order = []
 
-    def fake_obscura(q, quoted=0.0):
+    def fake_obscura(q, quoted=0.0, **kwargs):
         call_order.append("obscura")
         return {"fair_price": 740.0, "source": "Obscura Mock", "evidence": "https://example.com", "confidence": 0.92}
 
@@ -257,6 +257,7 @@ def test_no_benchmark_honest_unverified_instead_of_fake_85_percent(monkeypatch):
     Return NO_BENCHMARK and classify as UNVERIFIED with 0 false variance.
     """
     from core.tools.anomaly_engine import AnomalyEngineTool
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda *a, **kw: ["Xyzzy Custom Nonexistent Widget 9999"]))
     monkeypatch.setattr(MarketVerifierTool, "_match_pwd_sor", staticmethod(lambda *a, **kw: None))
     monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
 
@@ -328,11 +329,14 @@ def test_dossier_bdt_currency_and_unverified_exclusion():
     md = DossierGeneratorTool.render_markdown(dossier)
     assert "৳" in md
 
-def test_usd_tender_auto_detection_skips_pwd_sor():
+def test_usd_tender_auto_detection_skips_pwd_sor(monkeypatch):
     """
     USD tender PDFs ($4.80 rebar, $115 concrete) must be detected as USD,
     MUST NOT be labeled BDT, and MUST NOT match Bangladesh PWD SoR ৳148.
     """
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+
     usd_text = (
         "Municipal Infrastructure Bid Schedule\n"
         "Item 1: Deformed Steel Rebar Grade 60 - Qty: 1000 kg - Unit Rate: $4.80\n"
@@ -355,3 +359,156 @@ def test_usd_tender_auto_detection_skips_pwd_sor():
     )
     assert "PWD SoR 2022" not in bm_usd.price_source
     assert bm_usd.fair_market_unit_price < 4.80
+
+def test_bdt_detection_handles_taka_symbol_and_stripped_glyphs():
+    """
+    Ensures BDT is detected from ৳ (\\u09f3), Tk740, metadata filename/title,
+    or civil BoQ rate scale when pypdf strips the ৳ glyph.
+    """
+    assert ProcurementParserTool.detect_currency("Rate: \u09f3740.00") == "BDT"
+    assert ProcurementParserTool.detect_currency("Unit Rate: Tk740") == "BDT"
+    assert ProcurementParserTool.detect_currency(
+        "Item 2: Brick soling - Rate 740",
+        boq_rows=[{"description": "Brick soling", "unit_raw": "sqm", "rate_bdt": 740.0}],
+        metadata_text="PWD Tender BOQ Test Document 2026.pdf",
+    ) == "BDT"
+    # Even with zero symbols and generic metadata, civil works at BDT scale (>=250) with 0 USD markers -> BDT
+    assert ProcurementParserTool.detect_currency(
+        "Item 6: RCC concrete 12650",
+        boq_rows=[
+            {"description": "Brick soling", "unit_raw": "sqm", "rate_bdt": 740.0},
+            {"description": "RCC concrete", "unit_raw": "cum", "rate_bdt": 12650.0},
+        ],
+    ) == "BDT"
+
+def test_search_priority_obscura_only_skips_serper_when_online(monkeypatch):
+    from config import AuditConfig
+    call_order = []
+
+    def fake_obscura(q, quoted=0.0, unit="", currency="USD", **kwargs):
+        call_order.append(("obscura", unit, currency))
+        return {
+            "fair_price": 8500.0,
+            "currency": currency,
+            "source": "Obscura Deep Browser (startech.com.bd)",
+            "evidence": "https://www.startech.com.bd/example",
+            "confidence": 0.90,
+        }
+
+    def fake_serper(q, quoted=0.0):
+        call_order.append(("serper", "", ""))
+        return {"fair_price": 9000.0, "source": "Serper Mock", "evidence": "https://google.com", "confidence": 0.95}
+
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "obscura_only")
+    monkeypatch.setattr(AuditConfig, "OBSCURA_ENABLED", True)
+    monkeypatch.setattr(MarketVerifierTool, "_is_obscura_online", staticmethod(lambda: True))
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(fake_obscura))
+    monkeypatch.setattr(MarketVerifierTool, "_search_serper", staticmethod(fake_serper))
+
+    res = MarketVerifierTool._search_live_web_price("24-Port Switch", 12000.0, unit="Each", currency="BDT")
+    assert res is not None
+    assert res["fair_price"] == 8500.0
+    assert res["currency"] == "BDT"
+    assert call_order == [("obscura", "Each", "BDT")]
+
+def test_obscura_strict_blocks_fallback_when_offline(monkeypatch):
+    from config import AuditConfig
+    call_order = []
+
+    def fake_serper(q, quoted=0.0):
+        call_order.append("serper")
+        return {"fair_price": 750.0, "source": "Serper Mock", "evidence": "https://google.com", "confidence": 0.95}
+
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "obscura_only")
+    monkeypatch.setattr(AuditConfig, "OBSCURA_ENABLED", True)
+    monkeypatch.setattr(AuditConfig, "OBSCURA_STRICT", True)
+    monkeypatch.setattr(MarketVerifierTool, "_is_obscura_online", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(lambda *a, **kw: call_order.append("obscura") or None))
+    monkeypatch.setattr(MarketVerifierTool, "_search_serper", staticmethod(fake_serper))
+
+    res = MarketVerifierTool._search_live_web_price("Commercial Desktop PC", 1000.0, unit="No.", currency="USD")
+    assert res is None
+    assert call_order == []
+
+def test_query_benchmark_preserves_native_bdt_without_double_fx(monkeypatch):
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_match_pwd_sor", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(
+        MarketVerifierTool,
+        "_search_live_web_price",
+        staticmethod(lambda *a, **kw: {
+            "fair_price": 12000.0,
+            "currency": "BDT",
+            "source": "Obscura Deep Browser (startech.com.bd)",
+            "evidence": "https://www.startech.com.bd/item",
+            "confidence": 0.92,
+        }),
+    )
+
+    bm = MarketVerifierTool.query_benchmark(
+        item_name="24-Port Gigabit Switch",
+        quoted_unit_price=15000.0,
+        unit="Each",
+        currency="BDT",
+    )
+    assert bm.fair_market_unit_price == 12000.0
+    assert "Obscura" in bm.price_source
+
+def test_deterministic_council_and_orchestrator_respect_explicit_currency(monkeypatch):
+    from core.agents.auditor_orchestrator import CivicAuditOrchestrator
+
+    bdt_item = ProcurementLineItem(
+        item_id="1",
+        name="Office Laser Printer",
+        quantity=2,
+        quoted_unit_price=35000.0,
+        quoted_total_price=70000.0,
+        unit="Nos",
+        currency="BDT",
+    )
+    bdt_bm = MarketBenchmark(
+        item_name="Office Laser Printer",
+        fair_market_unit_price=22000.0,
+        price_source="Obscura Deep Browser",
+    )
+    consensus_price, turns, summary = MultiAgentPriceCouncil.deliberate_deterministic(bdt_item, bdt_bm)
+    assert consensus_price > 0
+    assert "৳" in summary
+    assert any("৳" in t.argument for t in turns)
+
+    # Explicit USD override on orchestrator forces USD even on generic BOQ rows
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(
+        MultiAgentPriceCouncil,
+        "deliberate",
+        staticmethod(lambda it, bm: MultiAgentPriceCouncil.deliberate_deterministic(it, bm)),
+    )
+    monkeypatch.setattr(
+        MultiAgentPriceCouncil,
+        "deliberate_batch",
+        staticmethod(lambda pairs: [MultiAgentPriceCouncil.deliberate_deterministic(it, bm) for it, bm in pairs]),
+    )
+
+    orchestrator = CivicAuditOrchestrator()
+    dossier = orchestrator.audit_tender(
+        tender_id="TND-MODE-USD",
+        title="Explicit Currency Mode Test",
+        procuring_entity="Test Entity",
+        tender_source_data={
+            "currency": "USD",
+            "boq_rows": [
+                {
+                    "sl": "1",
+                    "description": "Commercial Desktop PC Core i5 13th Gen",
+                    "unit_raw": "Each",
+                    "qty": 5.0,
+                    "rate_bdt": 1800.0,
+                    "amount_bdt": 9000.0,
+                }
+            ],
+        },
+    )
+    assert dossier.currency == "USD"
+    assert dossier.findings[0].currency == "USD"
+    assert "$" in dossier.executive_summary

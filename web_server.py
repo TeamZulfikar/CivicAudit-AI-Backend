@@ -51,6 +51,7 @@ class CustomTenderRequest(BaseModel):
     procuring_entity: str = "Public Works & Procurement Directorate"
     tender_id: str = "REAL-TND-2025"
     raw_text: str
+    currency: Optional[str] = None
 
 class FileUploadRequest(BaseModel):
     filename: str
@@ -58,6 +59,7 @@ class FileUploadRequest(BaseModel):
     title: str = "Uploaded Tender Document"
     procuring_entity: str = "Public Procurement Authority"
     tender_id: str = "UPLOAD-TND-2025"
+    currency: Optional[str] = None
 
 class StreamAuditRequest(BaseModel):
     mode: str = "sample"  # "sample" | "custom" | "upload"
@@ -68,6 +70,7 @@ class StreamAuditRequest(BaseModel):
     raw_text: Optional[str] = None
     filename: Optional[str] = None
     file_base64: Optional[str] = None
+    currency: Optional[str] = None
 
 class SettingsPayload(BaseModel):
     llm_provider: Optional[str] = None
@@ -204,7 +207,7 @@ def health_check():
     }
 
 @app.get("/api/audit")
-def execute_audit(sample: str = "municipal_it_tender_2025.json"):
+def execute_audit(sample: str = "municipal_it_tender_2025.json", currency: Optional[str] = None):
     try:
         # Security hardening: Prevent path traversal by isolating basename and enforcing directory boundary
         clean_filename = Path(sample).name
@@ -231,6 +234,9 @@ def execute_audit(sample: str = "municipal_it_tender_2025.json"):
         else:
             with open(sample_path, "r", encoding="utf-8") as f:
                 tender_data = json.load(f)
+
+        if currency and currency.strip().upper() in ("BDT", "USD"):
+            tender_data["currency"] = currency.strip().upper()
 
         dossier = orchestrator.audit_tender(
             tender_id=tender_data.get("tender_id", "TND-999"),
@@ -264,6 +270,8 @@ def execute_custom_audit(req: CustomTenderRequest):
             "procuring_entity": req.procuring_entity,
             "raw_text": req.raw_text
         }
+        if req.currency and req.currency.strip().upper() in ("BDT", "USD"):
+            tender_data["currency"] = req.currency.strip().upper()
 
         dossier = orchestrator.audit_tender(
             tender_id=req.tender_id,
@@ -313,8 +321,11 @@ def upload_and_audit(req: FileUploadRequest):
             "tender_id": req.tender_id,
             "title": req.title,
             "procuring_entity": req.procuring_entity,
+            "filename": req.filename,
             "raw_text": extracted_text
         }
+        if req.currency and req.currency.strip().upper() in ("BDT", "USD"):
+            tender_data["currency"] = req.currency.strip().upper()
 
         # If it's a PDF, run table-aware BoQ parser first (falls back to raw_text if empty)
         filename_lower = (req.filename or "").lower()
@@ -415,6 +426,9 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                 if cancel_event.is_set():
                     return
 
+                if req.currency and req.currency.strip().upper() in ("BDT", "USD"):
+                    tender_data["currency"] = req.currency.strip().upper()
+
                 dossier = orchestrator.audit_tender(
                     tender_id=tender_data.get("tender_id", req.tender_id or "TND-999"),
                     title=tender_data.get("title", req.title or "Public Municipal Tender"),
@@ -439,6 +453,7 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                     "tender_id": req.tender_id or "UPLOAD-TND-2025",
                     "title": req.title or "Uploaded Tender Document",
                     "procuring_entity": req.procuring_entity or "Public Procurement Authority",
+                    "filename": req.filename or "uploaded.txt",
                     "raw_text": extracted_text
                 }
                 upload_filename = (req.filename or "").lower()
@@ -469,6 +484,9 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                 if cancel_event.is_set():
                     return
 
+                if req.currency and req.currency.strip().upper() in ("BDT", "USD"):
+                    tender_data["currency"] = req.currency.strip().upper()
+
                 dossier = orchestrator.audit_tender(
                     tender_id=req.tender_id or "UPLOAD-TND-2025",
                     title=req.title or "Uploaded Tender Document",
@@ -486,6 +504,8 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                     "procuring_entity": req.procuring_entity or "Public Works & Procurement Directorate",
                     "raw_text": req.raw_text or ""
                 }
+                if req.currency and req.currency.strip().upper() in ("BDT", "USD"):
+                    tender_data["currency"] = req.currency.strip().upper()
                 dossier = orchestrator.audit_tender(
                     tender_id=req.tender_id or "CUSTOM-TND-2025",
                     title=req.title or "Real-World Procurement Tender",

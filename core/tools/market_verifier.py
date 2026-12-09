@@ -734,74 +734,192 @@ class MarketVerifierTool:
         return None
 
     @classmethod
-    def _search_obscura(cls, query: str, quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
-        """
-        Obscura Rust Headless Browser (CDP) Live Scraper:
-        Connects to a running `obscura serve --port 9222` instance via Playwright CDP.
-        Fails fast (<0.4s) if Obscura CDP is not running so fallback to Serper is instant.
-        """
+    def _is_obscura_online(cls) -> bool:
         if not getattr(AuditConfig, "OBSCURA_ENABLED", True):
-            return None
-
+            return False
         cdp_url = (getattr(AuditConfig, "OBSCURA_CDP_URL", "") or "http://127.0.0.1:9222").rstrip("/")
         try:
             probe = requests.get(f"{cdp_url}/json/version", timeout=0.4)
-            if probe.status_code != 200:
-                return None
+            return probe.status_code == 200
         except Exception:
+            return False
+
+    @classmethod
+    def _search_obscura(
+        cls,
+        query: str,
+        quoted_price: float = 0.0,
+        unit: str = "",
+        currency: str = "USD",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Obscura Rust Headless Deep Browser Agent (CDP):
+        1. Connects to running `obscura serve --port 9222` via Playwright CDP.
+        2. Queries search engine tailored to target currency (BDT vs USD) and scrolls results.
+        3. Visits & scrolls top real supplier/marketplace pages to load DOM specs & prices.
+        4. Sends structured DOM content across multiple sites to LLM forensic extractor
+           with strict 1-unit & target-currency verification.
+        """
+        if not cls._is_obscura_online():
             return None
 
         try:
             from urllib.parse import quote_plus
             from playwright.sync_api import sync_playwright
         except ImportError:
-            logger.debug("Playwright not installed; skipping Obscura CDP search.")
+            logger.debug("Playwright not installed; skipping Obscura CDP browser agent.")
             return None
 
-        search_url = f"https://html.duckduckgo.com/html/?q={quote_plus(f'{query} wholesale price USD')}"
+        target_cur = (currency or "USD").strip().upper()
+        is_bdt = target_cur in ("BDT", "TK", "TAKA", "৳")
+        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+        cdp_url = (getattr(AuditConfig, "OBSCURA_CDP_URL", "") or "http://127.0.0.1:9222").rstrip("/")
+
+        search_q = f"{query} price in Bangladesh BDT" if is_bdt else f"{query} wholesale unit price USD"
+        search_urls = [
+            f"https://html.duckduckgo.com/html/?q={quote_plus(search_q)}",
+            f"https://www.bing.com/search?q={quote_plus(search_q)}",
+        ]
+
+        visited_evidence: List[Dict[str, str]] = []
+        candidate_links: List[str] = []
+
         try:
             with sync_playwright() as p:
                 browser = p.chromium.connect_over_cdp(cdp_url, timeout=4000)
                 context = browser.contexts[0] if browser.contexts else browser.new_context()
-                page = context.new_page()
-                try:
-                    page.goto(search_url, wait_until="domcontentloaded", timeout=8000)
-                    body_text = page.inner_text("body") or ""
-                finally:
-                    page.close()
 
-                if not body_text.strip():
+                # Step 1: Search & scroll search results to extract real product URLs + snippets
+                for s_url in search_urls:
+                    page = context.new_page()
+                    try:
+                        page.goto(s_url, wait_until="domcontentloaded", timeout=7000)
+                        page.evaluate("window.scrollBy(0, 500)")
+                        page.wait_for_timeout(200)
+                        extracted = page.evaluate("""() => {
+                            const items = [];
+                            const links = document.querySelectorAll('a[href]');
+                            for (const a of links) {
+                                const href = a.href || '';
+                                const text = (a.innerText || '').trim();
+                                if (!href.startsWith('http') || href.includes('duckduckgo.com') || href.includes('bing.com') || href.includes('microsoft.com')) continue;
+                                if (href.toLowerCase().endsWith('.pdf')) continue;
+                                const parentText = (a.closest('.result, .b_algo, li, div')?.innerText || text).trim();
+                                if (text.length > 8) {
+                                    items.push({ url: href, title: text.slice(0, 140), snippet: parentText.slice(0, 400) });
+                                }
+                            }
+                            return items.slice(0, 12);
+                        }""")
+                        if extracted:
+                            for it in extracted:
+                                u = it.get("url", "")
+                                if u and u not in candidate_links:
+                                    candidate_links.append(u)
+                                visited_evidence.append({
+                                    "title": it.get("title", "Search Result"),
+                                    "url": u,
+                                    "body": it.get("snippet", ""),
+                                })
+                            if candidate_links:
+                                break
+                    except Exception:
+                        pass
+                    finally:
+                        page.close()
+
+                # Step 2: Deep visit & scroll top 2 real product/vendor pages
+                sites_scrolled = 0
+                for target_url in candidate_links[:2]:
+                    page = context.new_page()
+                    try:
+                        page.goto(target_url, wait_until="domcontentloaded", timeout=6500)
+                        page.evaluate("window.scrollBy(0, 600)")
+                        page.wait_for_timeout(250)
+                        page.evaluate("window.scrollBy(0, 600)")
+                        page_data = page.evaluate("""() => {
+                            const title = document.title || '';
+                            const h1 = document.querySelector('h1')?.innerText || '';
+                            const body = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+                            return { title: (h1 || title).slice(0, 160), body: body.slice(0, 2200) };
+                        }""")
+                        if page_data and page_data.get("body"):
+                            sites_scrolled += 1
+                            visited_evidence.insert(0, {
+                                "title": page_data.get("title") or target_url,
+                                "url": target_url,
+                                "body": page_data["body"],
+                            })
+                    except Exception:
+                        pass
+                    finally:
+                        page.close()
+
+                if not visited_evidence:
                     return None
 
+                quoted_in_cur = quoted_price if is_bdt else quoted_price
                 if LLMClient.is_available():
                     try:
-                        snippets = [{"title": f"Obscura Live Scrape: {query}", "body": body_text[:2500]}]
-                        ai_extract = LLMClient.extract_price_from_search_snippets(query, snippets, quoted_price)
-                        if ai_extract and cls._is_price_sane(ai_extract["fair_price"], query, quoted_price):
-                            return {
-                                "fair_price": round(ai_extract["fair_price"], 2),
-                                "source": f"Obscura AI CDP Intel ({ai_extract.get('source_title', 'Live Web')})",
-                                "evidence": search_url,
-                                "confidence": ai_extract["confidence"]
-                            }
-                    except Exception as e:
-                        logger.debug(f"AI price extraction from Obscura skipped: {e}")
+                        ai_extract = LLMClient.extract_price_from_search_snippets(
+                            query,
+                            visited_evidence[:6],
+                            quoted_unit_price=quoted_in_cur,
+                            unit=unit,
+                            currency=target_cur,
+                        )
+                        if ai_extract:
+                            raw_fair = float(ai_extract["fair_price"])
+                            ext_cur = ai_extract.get("extracted_currency", target_cur)
+                            if is_bdt and ext_cur == "USD":
+                                normalized_fair = round(raw_fair * fx, 2)
+                            elif (not is_bdt) and ext_cur == "BDT":
+                                normalized_fair = round(raw_fair / fx, 2)
+                            else:
+                                normalized_fair = round(raw_fair, 2)
 
-                prices = cls._extract_candidate_prices(body_text)
-                fair_price = cls._filter_and_aggregate_prices(prices, query, quoted_price)
-                if fair_price and fair_price > 0:
-                    return {
-                        "fair_price": fair_price,
-                        "source": f"Obscura Headless CDP Intel ({len(prices)} market data points)",
-                        "evidence": search_url,
-                        "confidence": 0.92
-                    }
+                            fair_usd = (normalized_fair / fx) if is_bdt else normalized_fair
+                            quoted_usd = (quoted_price / fx) if (is_bdt and quoted_price > 0) else quoted_price
+                            if cls._is_price_sane(fair_usd, query, quoted_usd):
+                                ev_url = ai_extract.get("source_url") or (visited_evidence[0].get("url") or search_urls[0])
+                                src_label = f"Obscura Deep Browser ({sites_scrolled} sites scrolled: {ai_extract.get('source_title', 'Live Web')})"
+                                return {
+                                    "fair_price": normalized_fair,
+                                    "currency": target_cur,
+                                    "source": src_label,
+                                    "evidence": ev_url,
+                                    "confidence": ai_extract["confidence"],
+                                }
+                    except Exception as e:
+                        logger.debug(f"AI extraction from Obscura browser skipped: {e}")
+
+                # Deterministic currency-matched price extraction fallback from visited DOMs
+                all_text = " ".join(ev.get("body", "") for ev in visited_evidence[:4])
+                prices = cls._extract_candidate_prices(all_text)
+                if prices:
+                    # Convert extracted prices roughly if needed; _extract_candidate_prices checks numeric currency matches
+                    quoted_usd = (quoted_price / fx) if (is_bdt and quoted_price > 0) else quoted_price
+                    agg = cls._filter_and_aggregate_prices(prices, query, quoted_usd if not is_bdt else quoted_price)
+                    if agg and agg > 0:
+                        return {
+                            "fair_price": agg,
+                            "currency": target_cur if is_bdt else "USD",
+                            "source": f"Obscura Deep Browser ({sites_scrolled} sites visited, {len(prices)} price signals)",
+                            "evidence": visited_evidence[0].get("url") or search_urls[0],
+                            "confidence": 0.91,
+                        }
         except Exception as e:
-            logger.debug(f"Obscura CDP search skipped: {e}")
+            logger.debug(f"Obscura CDP browser agent error: {e}")
         return None
 
     @classmethod
-    def _search_live_web_price(cls, query: Union[str, List[str]], quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
+    def _search_live_web_price(
+        cls,
+        query: Union[str, List[str]],
+        quoted_price: float = 0.0,
+        unit: str = "",
+        currency: str = "USD",
+    ) -> Optional[Dict[str, Any]]:
         if not query:
             return None
         if isinstance(query, str):
@@ -811,18 +929,37 @@ class MarketVerifierTool:
         else:
             query_list = [str(query)]
 
-        priority = getattr(AuditConfig, "SEARCH_PRIORITY", "obscura_first").lower()
-        if priority == "serper_first":
-            providers = [cls._search_serper, cls._search_obscura, cls._search_duckduckgo, cls._search_tavily]
-        else:
-            providers = [cls._search_obscura, cls._search_serper, cls._search_duckduckgo, cls._search_tavily]
+        priority = getattr(AuditConfig, "SEARCH_PRIORITY", "obscura_only").lower()
+        obscura_up = cls._is_obscura_online()
+
+        def call_obscura(q_str: str, qp: float):
+            return cls._search_obscura(q_str, qp, unit=unit, currency=currency)
+
+        if priority == "obscura_only":
+            if obscura_up:
+                providers = [call_obscura]
+            elif getattr(AuditConfig, "OBSCURA_STRICT", False):
+                logger.warning("OBSCURA_STRICT=true and Obscura CDP is offline; skipping external search APIs.")
+                return None
+            else:
+                providers = [cls._search_serper, cls._search_duckduckgo, cls._search_tavily]
+        elif priority == "serper_first":
+            providers = [cls._search_serper, call_obscura, cls._search_duckduckgo, cls._search_tavily]
+        else:  # obscura_first
+            providers = [call_obscura, cls._search_serper, cls._search_duckduckgo, cls._search_tavily]
 
         for q in query_list[:2]:
             if not q or not str(q).strip():
                 continue
             cleaned_q = str(q).strip()
             for search_fn in providers:
-                res = search_fn(cleaned_q, quoted_price)
+                if search_fn is call_obscura:
+                    res = search_fn(cleaned_q, quoted_price)
+                else:
+                    # External USD search APIs expect USD-scaled quoted_price
+                    fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+                    qp_usd = (quoted_price / fx) if (currency.upper() == "BDT" and quoted_price > 0) else quoted_price
+                    res = search_fn(cleaned_q, qp_usd)
                 if res:
                     return res
 
@@ -894,23 +1031,39 @@ class MarketVerifierTool:
                     historical_benchmark_range=sor_match.get("evidence", "PWD SoR 2022")[:180],
                 )
 
+        target_cur = "BDT" if is_bdt else "USD"
         search_queries = cls.get_optimized_queries(item_name, specification)
         primary_query = search_queries[0] if search_queries else item_name
 
-        # 1. Try Fresh Real-Time Web Search First with AI Multi-Query (prices in USD)
-        live_result = cls._search_live_web_price(search_queries, quoted_usd)
-        if live_result and cls._is_price_sane(live_result["fair_price"], item_name, quoted_usd):
-            fair_usd = float(live_result["fair_price"])
-            fair_out = round(fair_usd * fx, 2) if is_bdt else round(fair_usd, 2)
-            src = live_result["source"] + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
-            return MarketBenchmark(
-                item_name=item_name,
-                fair_market_unit_price=fair_out,
-                price_source=src,
-                confidence_score=live_result["confidence"],
-                evidence_url=live_result["evidence"],
-                historical_benchmark_range="Fresh Live Web Extract"
-            )
+        # 1. Try Fresh Real-Time Web Browser / Search First with AI Multi-Query
+        live_result = cls._search_live_web_price(
+            search_queries,
+            quoted_unit_price if is_bdt else quoted_usd,
+            unit=unit,
+            currency=target_cur,
+        )
+        if live_result:
+            res_cur = (live_result.get("currency") or "USD").upper()
+            raw_val = float(live_result["fair_price"])
+            fair_usd = (raw_val / fx) if res_cur == "BDT" else raw_val
+            if cls._is_price_sane(fair_usd, item_name, quoted_usd):
+                if is_bdt and res_cur == "USD":
+                    fair_out = round(raw_val * fx, 2)
+                    src = live_result["source"] + f" [Converted @ ৳{fx}/USD]"
+                elif (not is_bdt) and res_cur == "BDT":
+                    fair_out = round(raw_val / fx, 2)
+                    src = live_result["source"] + f" [Converted @ ৳{fx}/USD]"
+                else:
+                    fair_out = round(raw_val, 2)
+                    src = live_result["source"]
+                return MarketBenchmark(
+                    item_name=item_name,
+                    fair_market_unit_price=fair_out,
+                    price_source=src,
+                    confidence_score=live_result["confidence"],
+                    evidence_url=live_result["evidence"],
+                    historical_benchmark_range="Fresh Live Browser/Web Extract"
+                )
 
         # 2. Match against Master Procurement Schedules (Federal, State PWD & Healthcare Baseline)
         combined_text = f"{' '.join(search_queries)} {item_name} {specification}".lower()
@@ -953,19 +1106,34 @@ class MarketVerifierTool:
             if semantic_meta and isinstance(semantic_meta, dict):
                 search_term = str(semantic_meta.get("search_term") or primary_query).strip()
                 if search_term:
-                    live_result = cls._search_live_web_price(search_term, quoted_usd)
-                if live_result and cls._is_price_sane(live_result["fair_price"], item_name, quoted_usd):
-                    fair_usd = float(live_result["fair_price"])
-                    fair_out = round(fair_usd * fx, 2) if is_bdt else round(fair_usd, 2)
-                    src = f"AI Semantic: {live_result['source']}" + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
-                    return MarketBenchmark(
-                        item_name=item_name,
-                        fair_market_unit_price=fair_out,
-                        price_source=src,
-                        confidence_score=live_result["confidence"],
-                        evidence_url=live_result["evidence"],
-                        historical_benchmark_range="Fresh Semantic Web Search"
+                    live_result = cls._search_live_web_price(
+                        search_term,
+                        quoted_unit_price if is_bdt else quoted_usd,
+                        unit=unit,
+                        currency=target_cur,
                     )
+                if live_result:
+                    res_cur = (live_result.get("currency") or "USD").upper()
+                    raw_val = float(live_result["fair_price"])
+                    fair_usd = (raw_val / fx) if res_cur == "BDT" else raw_val
+                    if cls._is_price_sane(fair_usd, item_name, quoted_usd):
+                        if is_bdt and res_cur == "USD":
+                            fair_out = round(raw_val * fx, 2)
+                            src = f"AI Semantic: {live_result['source']} [Converted @ ৳{fx}/USD]"
+                        elif (not is_bdt) and res_cur == "BDT":
+                            fair_out = round(raw_val / fx, 2)
+                            src = f"AI Semantic: {live_result['source']} [Converted @ ৳{fx}/USD]"
+                        else:
+                            fair_out = round(raw_val, 2)
+                            src = f"AI Semantic: {live_result['source']}"
+                        return MarketBenchmark(
+                            item_name=item_name,
+                            fair_market_unit_price=fair_out,
+                            price_source=src,
+                            confidence_score=live_result["confidence"],
+                            evidence_url=live_result["evidence"],
+                            historical_benchmark_range="Fresh Semantic Browser/Web Search"
+                        )
                 elif semantic_meta and safe_float(semantic_meta.get("estimated_fair_price_usd"), 0.0) > 0:
                     ai_usd = safe_float(semantic_meta.get("estimated_fair_price_usd"))
                     fair_out = round(ai_usd * fx, 2) if is_bdt else ai_usd

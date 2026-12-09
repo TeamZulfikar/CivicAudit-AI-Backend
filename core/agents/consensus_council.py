@@ -180,9 +180,10 @@ class MultiAgentPriceCouncil:
                     if consensus <= 0.0 or consensus < (floor_price * 0.90) or consensus > (floor_price * 1.50):
                         consensus = default_ceiling
 
-                    scout_text = str(decision.get("scout_argument") or f"Scout verified baseline trading floor at ${floor_price:,.2f}.").strip()
-                    advocate_text = str(decision.get("advocate_argument") or f"Advocate notes statutory tax/overhead tolerance up to ${default_ceiling:,.2f}.").strip()
-                    auditor_text = str(decision.get("auditor_ruling") or f"Tribunal consensus established at ${consensus:,.2f}.").strip()
+                    cur_sym = "৳" if (getattr(it, "currency", "USD") or "USD").upper() == "BDT" else "$"
+                    scout_text = str(decision.get("scout_argument") or f"Scout verified baseline trading floor at {cur_sym}{floor_price:,.2f}.").strip()
+                    advocate_text = str(decision.get("advocate_argument") or f"Advocate notes statutory tax/overhead tolerance up to {cur_sym}{default_ceiling:,.2f}.").strip()
+                    auditor_text = str(decision.get("auditor_ruling") or f"Tribunal consensus established at {cur_sym}{consensus:,.2f}.").strip()
                     verdict = str(decision.get("verdict") or "APPROVED").strip()
 
                     transcript = [
@@ -281,7 +282,7 @@ class MultiAgentPriceCouncil:
 
             # Parse Judicial Decision JSON
             consensus_price, verdict, ruling_text = cls._parse_auditor_decision(
-                auditor_resp, floor_price, quoted
+                auditor_resp, floor_price, quoted, cur_sym=cur_sym
             )
 
             # Assemble Deliberation Transcript
@@ -307,8 +308,8 @@ class MultiAgentPriceCouncil:
             ]
 
             reconciliation_notes = (
-                f"Autonomous LLM Council Deliberation (Scout Floor: ${floor_price:,.2f} | "
-                f"Consensus Established: ${consensus_price:,.2f} via {LLMClient.get_active_provider_name()})"
+                f"Autonomous LLM Council Deliberation (Scout Floor: {cur_sym}{floor_price:,.2f} | "
+                f"Consensus Established: {cur_sym}{consensus_price:,.2f} via {LLMClient.get_active_provider_name()})"
             )
             return consensus_price, transcript, reconciliation_notes
 
@@ -328,14 +329,16 @@ class MultiAgentPriceCouncil:
         quoted = max(0.0, float(item.quoted_unit_price))
         floor_price = max(0.01, float(raw_benchmark.fair_market_unit_price))
         scout_markup = ((quoted - floor_price) / floor_price * 100) if floor_price > 0 else 0.0
+        cur_sym = "৳" if (getattr(item, "currency", "USD") or "USD").upper() == "BDT" else "$"
+        unit_label = getattr(item, "unit", "") or "unit"
 
         transcript: List[AgentDebateTurn] = []
 
         # Turn 1: Scout
         scout_msg = (
-            f"Based on commercial wholesale registries ({raw_benchmark.price_source}), "
-            f"the baseline trading floor for '{item.name}' is ${floor_price:,.2f}. "
-            f"The vendor's quoted price of ${quoted:,.2f} represents a {scout_markup:+.1f}% markup."
+            f"Based on verified sources ({raw_benchmark.price_source}), "
+            f"the baseline trading floor for '{item.name}' is {cur_sym}{floor_price:,.2f} per {unit_label}. "
+            f"The vendor's quoted price of {cur_sym}{quoted:,.2f} represents a {scout_markup:+.1f}% markup."
         )
         transcript.append(AgentDebateTurn(
             agent_name="Agent Scout (Intel)",
@@ -350,19 +353,19 @@ class MultiAgentPriceCouncil:
         
         if quoted > fair_ceiling * 1.5:
             advocate_msg = (
-                f"Even incorporating maximum statutory allowances (15% VAT, 7.5% AIT, 10% contractor margin, "
-                f"3-year enterprise warranty, and delivery logistics), the justifiable statutory ceiling is ${fair_ceiling:,.2f}. "
-                f"I cannot defend a quoted rate of ${quoted:,.2f}; this represents flagrant over-invoicing beyond all procurement rules."
+                f"Even incorporating maximum statutory allowances (VAT, AIT, contractor margin, "
+                f"warranty, and delivery logistics), the justifiable statutory ceiling is {cur_sym}{fair_ceiling:,.2f} per {unit_label}. "
+                f"I cannot defend a quoted rate of {cur_sym}{quoted:,.2f}; this exceeds statutory procurement bounds."
             )
         elif quoted > fair_ceiling:
             advocate_msg = (
-                f"While the factory wholesale floor is ${floor_price:,.2f}, municipal public contracts legally mandate "
-                f"vendor VAT, AIT deduction, bank guarantees, and delivery overheads. A rate up to ${fair_ceiling:,.2f} (+25%) "
-                f"is fully defensible under Public Procurement Rules."
+                f"While the base floor is {cur_sym}{floor_price:,.2f}, public contracts legally mandate "
+                f"vendor VAT, AIT deduction, bank guarantees, and delivery overheads. A rate up to {cur_sym}{fair_ceiling:,.2f} (+25%) "
+                f"is defensible under Public Procurement Rules."
             )
         else:
             advocate_msg = (
-                f"The quoted rate of ${quoted:,.2f} is well within competitive commercial boundaries ({scout_markup:+.1f}%), "
+                f"The quoted rate of {cur_sym}{quoted:,.2f} per {unit_label} is well within competitive commercial boundaries ({scout_markup:+.1f}%), "
                 f"safely covered by statutory procurement allowances (VAT, AIT, warranty, and overhead)."
             )
 
@@ -379,21 +382,21 @@ class MultiAgentPriceCouncil:
 
         if markup_over_consensus > 50:
             auditor_msg = (
-                f"Council Ruling: Consensus fair market ceiling established at ${consensus_price:,.2f}. "
-                f"Quoted rate of ${quoted:,.2f} ({markup_over_consensus:+.1f}% over consensus ceiling, {scout_markup:+.1f}% over floor) "
+                f"Council Ruling: Consensus fair market ceiling established at {cur_sym}{consensus_price:,.2f} per {unit_label}. "
+                f"Quoted rate of {cur_sym}{quoted:,.2f} ({markup_over_consensus:+.1f}% over consensus ceiling, {scout_markup:+.1f}% over floor) "
                 f"flagrantly breaches Public Procurement Due Diligence statutes. "
                 f"VERDICT: CRITICAL FRAUD/GOUGING RISK. Immediate contract freeze recommended."
             )
         elif quoted > fair_ceiling or markup_over_consensus > 10.0:
             auditor_msg = (
-                f"Council Ruling: Consensus fair rate established at ${consensus_price:,.2f}. "
-                f"Quoted rate of ${quoted:,.2f} ({markup_over_consensus:+.1f}%) exceeds statutory tolerance. "
+                f"Council Ruling: Consensus fair rate established at {cur_sym}{consensus_price:,.2f} per {unit_label}. "
+                f"Quoted rate of {cur_sym}{quoted:,.2f} ({markup_over_consensus:+.1f}%) exceeds statutory tolerance. "
                 f"VERDICT: ELEVATED ANOMALY. Itemized supplier cost breakdown required."
             )
         else:
             auditor_msg = (
-                f"Council Ruling: Consensus fair rate confirmed at ${consensus_price:,.2f}. "
-                f"Quoted rate of ${quoted:,.2f} is approved within statutory market tolerance ({scout_markup:+.1f}% over floor). "
+                f"Council Ruling: Consensus fair rate confirmed at {cur_sym}{consensus_price:,.2f} per {unit_label}. "
+                f"Quoted rate of {cur_sym}{quoted:,.2f} is approved within statutory market tolerance ({scout_markup:+.1f}% over floor). "
                 f"VERDICT: COMPLIANT."
             )
 
@@ -405,8 +408,8 @@ class MultiAgentPriceCouncil:
         ))
 
         reconciliation_summary = (
-            f"Statutory Formula Deliberation (Scout Floor: ${floor_price:,.2f} | "
-            f"Advocate Ceiling: ${fair_ceiling:,.2f} | Consensus: ${consensus_price:,.2f})"
+            f"Statutory Formula Deliberation (Scout Floor: {cur_sym}{floor_price:,.2f} | "
+            f"Advocate Ceiling: {cur_sym}{fair_ceiling:,.2f} | Consensus: {cur_sym}{consensus_price:,.2f})"
         )
         return consensus_price, transcript, reconciliation_summary
 
@@ -415,7 +418,8 @@ class MultiAgentPriceCouncil:
         cls,
         raw_text: str,
         floor_price: float,
-        quoted_price: float
+        quoted_price: float,
+        cur_sym: str = "$",
     ) -> Tuple[float, str, str]:
         """
         Safely extracts JSON response from Chief Auditor LLM output.
@@ -423,7 +427,7 @@ class MultiAgentPriceCouncil:
         # Default statutory baseline
         default_consensus = max(0.01, round(floor_price * 1.22, 2))
         default_verdict = "COMPLIANT" if quoted_price <= (floor_price * 1.25) else ("CRITICAL FRAUD/GOUGING RISK" if quoted_price > (floor_price * 1.75) else "ELEVATED ANOMALY")
-        default_ruling = f"Consensus fair rate confirmed at ${default_consensus:,.2f} based on statutory procurement evaluation."
+        default_ruling = f"Consensus fair rate confirmed at {cur_sym}{default_consensus:,.2f} based on statutory procurement evaluation."
 
         clean = raw_text.strip()
         if "```json" in clean:

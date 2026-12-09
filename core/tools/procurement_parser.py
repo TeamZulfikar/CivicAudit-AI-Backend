@@ -92,17 +92,48 @@ class ProcurementParserTool:
         return items
 
     @staticmethod
-    def detect_currency(text: str) -> str:
+    def detect_currency(
+        text: str,
+        boq_rows: Optional[List[Dict[str, Any]]] = None,
+        metadata_text: str = "",
+    ) -> str:
         """
         Detects whether a tender document is priced in BDT (৳) or USD ($).
-        Defaults to USD unless explicit BDT/Taka/PWD signals outweigh USD signals.
+        Checks raw text, metadata (filename/title), BoQ row descriptions,
+        and price-scale signals when no explicit USD markers exist.
         """
-        if not text:
+        combined_parts = [text or "", metadata_text or ""]
+        if boq_rows:
+            for r in boq_rows[:30]:
+                if isinstance(r, dict):
+                    combined_parts.append(str(r.get("description") or ""))
+                    combined_parts.append(str(r.get("unit_raw") or ""))
+        combined = "\n".join(combined_parts)
+        if not combined.strip():
             return "USD"
-        bdt_hits = len(re.findall(r'৳|\bBDT\b|\bTaka\b|\bTk\.?\b|\bPWD\b|গণপূর্ত|টাকা', text, re.IGNORECASE))
-        usd_hits = len(re.findall(r'\$\s*\d|\bUSD\b|\bUS\$|\(\$\)', text, re.IGNORECASE))
-        if bdt_hits > usd_hits:
+
+        bdt_hits = len(re.findall(
+            r'[\u09f3৳]|(?:^|[^a-zA-Z])(?:BDT|Taka|Tk\.?)(?=[^a-zA-Z]|$|\d)|\bPWD\b|\be-GP\b|\bCPTU\b|\bBangladesh\b|\bDhaka\b|\bChattogram\b|গণপূর্ত|টাকা',
+            combined,
+            re.IGNORECASE,
+        ))
+        usd_hits = len(re.findall(r'\$\s*\d|\bUSD\b|\bUS\$|\(\$\)', combined, re.IGNORECASE))
+
+        if bdt_hits > 0 and bdt_hits >= usd_hits:
             return "BDT"
+        if usd_hits > bdt_hits:
+            return "USD"
+
+        # If neither explicit currency symbol was extracted (e.g. pypdf stripped ৳ glyph),
+        # check BoQ row rates for unmistakable BDT civil/construction scale.
+        if usd_hits == 0 and boq_rows:
+            rates = [safe_float(r.get("rate_bdt"), 0.0) for r in boq_rows if isinstance(r, dict) and safe_float(r.get("rate_bdt"), 0.0) > 0]
+            if rates:
+                lower_comb = combined.lower()
+                has_bd_civil = any(k in lower_comb for k in ["soling", "jhama", "f.m.", "rcc", "rebar", "shuttering", "brick", "plaster", "cum", "sqm", "cft", "sft"])
+                if has_bd_civil and max(rates) >= 250.0:
+                    return "BDT"
+
         return "USD"
 
     @staticmethod
