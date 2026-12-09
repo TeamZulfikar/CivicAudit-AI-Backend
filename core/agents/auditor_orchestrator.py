@@ -209,14 +209,14 @@ class CivicAuditOrchestrator:
 
                 self.log(
                     "DEBATE",
-                    f"🏛️ [Agent Debate on '{item.name}']: Floor ${raw_benchmark.fair_market_unit_price:,.2f} -> "
-                    f"Council Consensus Established at ${consensus_price:,.2f}",
+                    f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
+                    f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
                     debate_transcript,
                     progress={
                         "percentage": pct_end,
                         "stage": 2,
                         "stage_name": "Tribunal Consensus Established",
-                        "step": f"Consensus price: ${consensus_price:,.2f} (Quoted: ${item.quoted_unit_price:,.2f})",
+                        "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
                         "current_item_index": idx,
                         "total_items": len(line_items),
                         "current_item_name": item.name,
@@ -235,7 +235,7 @@ class CivicAuditOrchestrator:
                     self.log(
                         "ALERT",
                         f"⚠️ CRITICAL GOUGING CONFIRMED on '{item.name}': "
-                        f"Quoted ${item.quoted_unit_price:,.2f} vs Consensus ${consensus_price:,.2f} "
+                        f"Quoted {cur_sym}{item.quoted_unit_price:,.2f} vs Consensus {cur_sym}{consensus_price:,.2f} "
                         f"(+{finding.gouging_percentage:.1f}%)",
                         finding,
                         progress={
@@ -266,9 +266,10 @@ class CivicAuditOrchestrator:
                     pct_start = int(18 + ((idx - 1) / total_items) * 72)
                     anomalies_so_far = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
 
+                    cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                     self.log(
                         "STAGE_2",
-                        f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: ${item.quoted_unit_price:,.2f})...",
+                        f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})...",
                         progress={
                             "percentage": pct_start,
                             "stage": 2,
@@ -312,16 +313,17 @@ class CivicAuditOrchestrator:
                     pct_end = int(18 + (idx / total_items) * 72)
                     anomalies_updated = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
 
+                    cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                     self.log(
                         "DEBATE",
-                        f"🏛️ [Agent Debate on '{item.name}']: Floor ${raw_benchmark.fair_market_unit_price:,.2f} -> "
-                        f"Council Consensus Established at ${consensus_price:,.2f}",
+                        f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
+                        f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
                         debate_transcript,
                         progress={
                             "percentage": pct_end,
                             "stage": 2,
                             "stage_name": "Tribunal Consensus Established",
-                            "step": f"Consensus price: ${consensus_price:,.2f} (Quoted: ${item.quoted_unit_price:,.2f})",
+                            "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
                             "current_item_index": idx,
                             "total_items": len(line_items),
                             "current_item_name": item.name,

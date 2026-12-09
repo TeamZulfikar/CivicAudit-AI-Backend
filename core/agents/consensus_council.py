@@ -127,7 +127,9 @@ class MultiAgentPriceCouncil:
             "1. Agent Scout (Market Data Investigator): Challenges unjustified price gouging over wholesale trading floor.\n"
             "2. Agent Advocate (Procurement Economist): Defends legitimate statutory overheads (15% VAT, 7.5% AIT, freight, warranty ~25% cushion).\n"
             "3. Chief Auditor (Judicial Arbiter): Issues legally binding statutory consensus ceiling UNIT price.\n\n"
-            "CRITICAL RULE: Always evaluate the UNIT RATE per 1 unit (as specified in 'unit'), NEVER total quantity or whole-building cost.\n"
+            "CRITICAL RULES:\n"
+            "1. Evaluate strictly the UNIT RATE per 1 unit as specified in 'unit' (e.g., 1 Sqm, 1 Cum, 1 Each — NEVER Sqft/Cft mix-up, total quantity, or whole-building cost).\n"
+            "2. Bundle / Bulk Rule: If an item is a multi-component bundle (e.g., PC + Monitor + OS) or bulk roll/box (e.g., 305m Cat6 Box), evaluate the combined market price of the ENTIRE bundle/box, not a single accessory.\n"
             "Evaluate each procurement line item in the provided JSON batch.\n"
             "For each item, formulate:\n"
             "- 'item_id': str (must match input item_id exactly)\n"
@@ -192,7 +194,7 @@ class MultiAgentPriceCouncil:
                         AgentDebateTurn(agent_name="Chief Auditor (Arbiter)", role="Public Integrity Officer", avatar="⚖️", argument=f"Tribunal Ruling: {auditor_text} [VERDICT: {verdict}]")
                     ]
                     provider_name = getattr(LLMClient, "get_active_provider_name", lambda: "Multi-Agent Pool")()
-                    notes = f"Batch Micro-Council Deliberation via {provider_name} (Consensus: ${consensus:,.2f})"
+                    notes = f"Batch Micro-Council Deliberation via {provider_name} (Consensus: {cur_sym}{consensus:,.2f})"
                     results.append((consensus, transcript, notes))
                 else:
                     results.append(cls.deliberate_deterministic(it, bm))

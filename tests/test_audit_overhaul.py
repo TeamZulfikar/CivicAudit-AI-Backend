@@ -257,6 +257,8 @@ def test_no_benchmark_honest_unverified_instead_of_fake_85_percent(monkeypatch):
     Return NO_BENCHMARK and classify as UNVERIFIED with 0 false variance.
     """
     from core.tools.anomaly_engine import AnomalyEngineTool
+    from core.llm_client import LLMClient
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
     monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda *a, **kw: ["Xyzzy Custom Nonexistent Widget 9999"]))
     monkeypatch.setattr(MarketVerifierTool, "_match_pwd_sor", staticmethod(lambda *a, **kw: None))
     monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
@@ -512,3 +514,56 @@ def test_deterministic_council_and_orchestrator_respect_explicit_currency(monkey
     assert dossier.currency == "USD"
     assert dossier.findings[0].currency == "USD"
     assert "$" in dossier.executive_summary
+
+def test_csv_unit_column_detected_separately_from_quantity():
+    csv_content = (
+        "Item ID,Description,Unit,Qty,Unit Rate,Total Amount\n"
+        "SL-9,CMU 150mm Masonry Wall,Sqm,50,$32.00,$1600.00\n"
+        "SL-12,Aluminum Sliding Window,Sqm,24.5,$165.00,$4042.50\n"
+    )
+    items = ProcurementParserTool.parse_from_csv(csv_content)
+    assert len(items) == 2
+    assert items[0].unit == "Sqm"
+    assert items[0].quantity == 50.0
+    assert items[0].quoted_unit_price == 32.0
+    assert items[1].unit == "Sqm"
+    assert items[1].quantity == 24.5
+
+def test_subtotal_part_total_note_and_year_rows_filtered_out():
+    boq_rows = [
+        {"sl": "1", "description": "CMU Masonry Wall", "unit_raw": "Sqm", "qty": 10.0, "rate_bdt": 32.0, "amount_bdt": 320.0},
+        {"sl": "", "description": "(Part-A) Total Tk. 320.00", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 320.0},
+        {"sl": "", "description": "N.B: All rates inclusive of VAT and AIT", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 100.0},
+        {"sl": "", "description": "2026", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 2026.0},
+        {"sl": "", "description": "Sub-Total Carried Forward", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 5000.0},
+    ]
+    items = ProcurementParserTool.parse_from_boq_rows(boq_rows, currency="USD")
+    assert len(items) == 1
+    assert items[0].name == "CMU Masonry Wall"
+
+def test_unit_and_bundle_queries_and_cat6_305m_box_benchmark(monkeypatch):
+    from core.llm_client import LLMClient
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    queries = MarketVerifierTool.get_optimized_queries(
+        "CMU Masonry Block Wall 150mm",
+        specification="Hollow concrete block wall",
+        unit="Sqm",
+    )
+    assert any("per Sqm" in q for q in queries)
+
+    bundle_queries = MarketVerifierTool.get_optimized_queries(
+        "Desktop Workstation Bundle (Core i7 13th Gen, 16GB RAM, 24-inch Monitor, Windows 11 Pro)",
+        unit="Each",
+    )
+    assert any("monitor" in q.lower() for q in bundle_queries)
+
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+    bm_box = MarketVerifierTool.query_benchmark(
+        item_name="Cat6 UTP Cable Box (305m Roll)",
+        quoted_unit_price=195.0,
+        unit="Box",
+        currency="USD",
+    )
+    assert bm_box.fair_market_unit_price >= 130.0
+    assert "305m" in bm_box.price_source or "Cat6" in bm_box.price_source or "Cabling" in bm_box.price_source

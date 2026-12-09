@@ -23,6 +23,45 @@ def _notna(val: Any) -> bool:
     s = str(val).strip().lower()
     return s not in ["", "nan", "none", "null", "n/a", "undefined"]
 
+def _is_summary_or_footer_row(
+    desc: str,
+    unit: str = "",
+    qty: Optional[float] = None,
+    rate: Optional[float] = None,
+) -> bool:
+    """Rejects headers, part-totals, subtotals, N.B. footnotes, and bare numeric/year lines."""
+    s = (desc or "").strip()
+    if not s:
+        return True
+    if re.match(r'^[\d\s,\.\-/\(\)]+$', s):
+        return True
+    low = s.lower()
+    if re.match(
+        r'^(?:\(?part[\s\-]*[a-z]\)?(?:\s*total|\s*[-:]\s*total|\s*$)|'
+        r'(?:grand\s+|sub[\s\-]?)?total(?:\s|$|\s*[:\-(])|'
+        r'total\s+(?:of|for|tk\.?|bdt|usd|amount|price|cost|carried|brought|page)\b|'
+        r'carried\s+(?:over|forward)|brought\s+(?:forward|over)|'
+        r'n\.?b\.?\s*[:\-]|notes?\s*[:\-]|vat\b|ait\b|tax\b|signature|authorized\s+signature|page\s+\d+|'
+        r'মোট|সর্বমোট|উপ[\s\-]?মোট)',
+        low,
+    ):
+        return True
+    if not (unit or "").strip() and qty is None and rate is None and ("total" in low or low.startswith("part-")):
+        return True
+    return False
+
+
+_UNIT_TOKEN_RE = re.compile(
+    r'\b(cum|cft|sqm|sqft|sft|rm|rft|ltr|litres?|kg|kgs|ton|mt|bag|bags|drum|drums|box|boxes|roll|rolls|spool|spools|pack|bundle|each|nos|pcs|pieces|set|sets|lot|pair|pairs|units?|meters?|m)\b',
+    re.IGNORECASE,
+)
+
+
+def _extract_unit_token(text: str) -> str:
+    m = _UNIT_TOKEN_RE.search(text or "")
+    return m.group(1) if m else ""
+
+
 class ProcurementParserTool:
     """
     Production-Grade Ingestion Tool for Real-World Procurement Documents.
@@ -162,7 +201,10 @@ class ProcurementParserTool:
                 desc,
                 flags=re.IGNORECASE,
             ).strip()
-            if not desc:
+            raw_unit = str(r.get("unit_raw") or r.get("unit") or "").strip()
+            raw_qty = safe_float(r.get("qty"), default=0.0) if r.get("qty") is not None else None
+            raw_rate = safe_float(r.get("rate_bdt"), default=0.0) if r.get("rate_bdt") is not None else None
+            if _is_summary_or_footer_row(desc, unit=raw_unit, qty=raw_qty, rate=raw_rate):
                 continue
             sl = str(r.get("sl") or "").strip()
             item_id = sl or f"BOQ-{idx:03d}"
@@ -191,7 +233,7 @@ class ProcurementParserTool:
                     quantity=qty,
                     quoted_unit_price=unit_price,
                     quoted_total_price=total_price,
-                    unit=str(r.get("unit_raw") or "").strip(),
+                    unit=raw_unit or _extract_unit_token(desc),
                     currency=currency or "USD",
                 ))
         return items
@@ -276,6 +318,7 @@ class ProcurementParserTool:
         name_col = None
         spec_col = None
         category_col = None
+        unit_col = None
         qty_col = None
         price_col = None
         total_col = None
@@ -296,25 +339,31 @@ class ProcurementParserTool:
             elif any(k in c_clean for k in ["total price", "total amount", "quoted total", "line total", "subtotal", "sub total"]) or any(t in tokens for t in ["total", "amount"]):
                 if not total_col:
                     total_col = col
-            # 3. Quantity column detection
-            elif any(k in tokens for k in ["qty", "quantity", "count", "units", "unit", "nos", "number", "volume"]):
+            # 3. Unit of Measure (UoM) column detection (BEFORE qty_col so 'Unit' is never treated as Quantity!)
+            elif any(k in c_clean for k in ["unit of measure", "unit raw", "unit_raw", "measure"]) or (
+                any(t in tokens for t in ["unit", "uom", "একক"]) and not any(t in tokens for t in ["qty", "quantity", "rate", "price", "amount"])
+            ):
+                if not unit_col:
+                    unit_col = col
+            # 4. Quantity column detection
+            elif any(k in c_clean for k in ["no of units", "number of units"]) or any(k in tokens for k in ["qty", "quantity", "qnty", "count", "units", "nos", "number", "volume"]):
                 if not qty_col:
                     qty_col = col
-            # 4. Item ID / Code column detection (Strict: must have id, code, or sl)
+            # 5. Item ID / Code column detection (Strict: must have id, code, or sl)
             elif any(k in c_clean for k in ["item id", "item code", "item_id", "item_code", "product code", "sl no", "sl.", "serial no"]) or (
                 any(t in tokens for t in ["id", "code", "sl"]) and not any(t in tokens for t in ["description", "particulars", "name"])
             ):
                 if not id_col:
                     id_col = col
-            # 5. Specification column detection
+            # 6. Specification column detection
             elif any(k in c_clean for k in ["specification", "specifications", "technical specs", "technical specification", "specs", "brand", "model"]):
                 if not spec_col:
                     spec_col = col
-            # 6. Category column detection
+            # 7. Category column detection
             elif any(k in c_clean for k in ["category", "categories", "department", "sector", "class"]):
                 if not category_col:
                     category_col = col
-            # 7. Item Name / Description column detection (Explicitly avoid pure ID/Code columns)
+            # 8. Item Name / Description column detection (Explicitly avoid pure ID/Code columns)
             elif any(k in c_clean for k in [
                 "item description", "particulars", "description", "goods", "equipment",
                 "asset", "material", "product name", "item name", "name of item"
@@ -324,10 +373,10 @@ class ProcurementParserTool:
                 if not name_col:
                     name_col = col
 
-        # Fallback if name_col was not detected: pick first column that is not price/total/qty
+        # Fallback if name_col was not detected: pick first column that is not price/total/qty/unit/id
         if not name_col:
             for col in columns:
-                if col not in [price_col, total_col, qty_col, id_col]:
+                if col not in [price_col, total_col, qty_col, unit_col, id_col]:
                     name_col = col
                     break
 
@@ -365,14 +414,17 @@ class ProcurementParserTool:
                                 raw_id = clean_name
                             clean_name = spec_text
 
-                    # Extract Specification and Category
+                    # Extract Specification, Category, and Unit
                     spec = str(row.get(spec_col) or "").strip() if spec_col and _notna(row.get(spec_col)) else "Standard commercial specification"
                     category = str(row.get(category_col) or "").strip() if category_col and _notna(row.get(category_col)) else "Procurement Asset"
+                    unit_val = str(row.get(unit_col) or "").strip() if unit_col and _notna(row.get(unit_col)) else ""
                         
-                    qty = safe_int(row.get(qty_col), default=1) if qty_col and _notna(row.get(qty_col)) else 1
-                    
+                    raw_qty = safe_float(row.get(qty_col), default=0.0) if qty_col and _notna(row.get(qty_col)) else None
                     unit_price = safe_float(row.get(price_col), default=0.0) if price_col and _notna(row.get(price_col)) else 0.0
                     total_price = safe_float(row.get(total_col), default=0.0) if total_col and _notna(row.get(total_col)) else 0.0
+                    if _is_summary_or_footer_row(clean_name, unit=unit_val, qty=raw_qty, rate=unit_price if unit_price > 0 else None):
+                        continue
+                    qty = raw_qty if (raw_qty is not None and raw_qty > 0) else 1.0
                     
                     # Unit vs Total Price Reconciliation:
                     # In real-world BOQs, line total is often erroneously placed in the unit rate column,
@@ -398,6 +450,7 @@ class ProcurementParserTool:
                             quantity=qty,
                             quoted_unit_price=unit_price,
                             quoted_total_price=total_price,
+                            unit=unit_val or _extract_unit_token(f"{clean_name} {spec}"),
                             currency=ProcurementParserTool.detect_currency(raw_text),
                         ))
                 except Exception:
@@ -467,7 +520,10 @@ class ProcurementParserTool:
                         if not isinstance(it, dict):
                             continue
                         raw_name = str(it.get("name") or it.get("item_name") or f"Procurement Item {idx}").strip()
-                        if not raw_name or raw_name.lower() in ["total", "subtotal", "grand total", "vat", "tax"]:
+                        unit_val = str(it.get("unit") or it.get("uom") or it.get("unit_raw") or "").strip()
+                        raw_qty = safe_float(it.get("quantity"), default=0.0) if it.get("quantity") is not None else None
+                        raw_unit_p = safe_float(it.get("quoted_unit_price"), default=0.0)
+                        if _is_summary_or_footer_row(raw_name, unit=unit_val, qty=raw_qty, rate=raw_unit_p if raw_unit_p > 0 else None):
                             continue
                         raw_id = str(it.get("item_id") or it.get("code") or f"AI-{idx:03d}").strip()
                         
@@ -477,8 +533,8 @@ class ProcurementParserTool:
                             raw_id = code_m.group(1).strip()
                             raw_name = code_m.group(2).strip()
                             
-                        qty = safe_int(it.get("quantity", 1), default=1)
-                        unit_price = safe_float(it.get("quoted_unit_price", 0.0), default=0.0)
+                        qty = raw_qty if (raw_qty is not None and raw_qty > 0) else 1.0
+                        unit_price = raw_unit_p
                         total_price = safe_float(it.get("quoted_total_price", 0.0), default=0.0)
 
                         if qty > 1 and total_price > 0:
@@ -494,14 +550,16 @@ class ProcurementParserTool:
                             total_price = round(unit_price * max(1, qty), 2)
                         
                         if unit_price > 0:
+                            spec_str = str(it.get("specification") or "AI Extracted Specification")
                             extracted.append(ProcurementLineItem(
                                 item_id=raw_id,
                                 name=raw_name,
-                                specification=str(it.get("specification") or "AI Extracted Specification"),
+                                specification=spec_str,
                                 category=str(it.get("category") or "AI Ingested"),
                                 quantity=qty,
                                 quoted_unit_price=unit_price,
-                                quoted_total_price=total_price if total_price > 0 else round(unit_price * qty, 2)
+                                quoted_total_price=total_price if total_price > 0 else round(unit_price * qty, 2),
+                                unit=unit_val or _extract_unit_token(f"{raw_name} {spec_str}"),
                             ))
                     if extracted:
                         return extracted
@@ -514,8 +572,8 @@ class ProcurementParserTool:
         item_counter = 1
 
         for line in lines:
-            # Skip obvious header/footer rows
-            if line.lower().startswith(("page ", "total", "subtotal", "grand total", "signature", "date:")):
+            # Skip obvious header/footer/subtotal/part/note/year-only rows
+            if _is_summary_or_footer_row(line):
                 continue
 
             # Skip JSON structure rows and JSON metadata key-value pairs
@@ -548,27 +606,38 @@ class ProcurementParserTool:
                         cand_name = (code_m.group(2) or code_m.group(4)).strip()
                         item_id = extracted_code
 
-                # Separate numeric vs text columns from remaining
+                # Separate numeric vs text/unit columns from remaining
                 valid_nums = []
                 spec_tokens = []
+                unit_val = ""
                 for p in remaining:
                     val = safe_float(p, default=-1.0)
-                    if val >= 0 and re.search(r'\d', p):
+                    if val >= 0 and re.search(r'\d', p) and not _UNIT_TOKEN_RE.fullmatch(p.strip()):
                         valid_nums.append(val)
                     else:
+                        if not unit_val:
+                            u_m = _extract_unit_token(p)
+                            if u_m and len(p.strip()) <= 16:
+                                unit_val = u_m
+                                continue
                         spec_tokens.append(p)
 
                 if len(valid_nums) >= 1:
                     if len(valid_nums) == 1:
-                        qty = 1
+                        if not unit_val and _is_summary_or_footer_row(cand_name, unit="", qty=None, rate=None):
+                            continue
+                        # Skip single-number lines with no unit when cand_name has summary/year signals
+                        if not unit_val and ("total" in cand_name.lower() or "part-" in cand_name.lower()):
+                            continue
+                        qty = 1.0
                         unit_price = valid_nums[0]
                     else:
-                        qty = safe_int(valid_nums[0], default=1)
+                        qty = valid_nums[0] if valid_nums[0] > 0 else 1.0
                         unit_price = valid_nums[1]
 
                     spec = " ".join(spec_tokens) if spec_tokens else "Standard tender technical specifications"
 
-                    if unit_price > 0 and len(cand_name) > 1:
+                    if unit_price > 0 and len(cand_name) > 1 and not _is_summary_or_footer_row(cand_name, unit=unit_val, qty=qty, rate=unit_price):
                         items.append(ProcurementLineItem(
                             item_id=item_id,
                             name=cand_name,
@@ -576,7 +645,8 @@ class ProcurementParserTool:
                             category="Procurement Asset",
                             quantity=qty,
                             quoted_unit_price=unit_price,
-                            quoted_total_price=round(unit_price * qty, 2)
+                            quoted_total_price=round(unit_price * qty, 2),
+                            unit=unit_val or _extract_unit_token(f"{cand_name} {spec}"),
                         ))
                         item_counter += 1
                         continue
@@ -584,17 +654,20 @@ class ProcurementParserTool:
             # Case 2: Comma or @ or colon separated pattern
             # Matches: "CIV-049: 20-Ton Hydraulic Excavator, 3 units @ $58,000" or "Executive Laptop, 10 units @ $2500"
             match = re.search(
-                r"^(?:([A-Z0-9\-_]{2,10})\s*[:\|\-\.\)]\s*)?([^,@|]+?)(?:,\s*|\s*\|\s*|\s*:\s*|\s*-\s*)(\d+)\s*(?:units?|pcs|qty|nos)?\s*(?:@|at)?\s*[\$€৳£]?\s*([0-9,]+(?:\.[0-9]{2})?)",
+                r"^(?:([A-Z0-9\-_]{2,10})\s*[:\|\-\.\)]\s*)?([^,@|]+?)(?:,\s*|\s*\|\s*|\s*:\s*|\s*-\s*)(\d+(?:\.\d+)?)\s*(units?|pcs|qty|nos|sqm|sqft|cum|cft|kg|box(?:es)?|rolls?|sets?|each|lots?)?\s*(?:@|at)?\s*[\$€৳£]?\s*([0-9,]+(?:\.[0-9]{2})?)",
                 line,
                 re.IGNORECASE
             )
             if match:
                 extracted_id = match.group(1).strip() if match.group(1) else f"BOQ-{item_counter:03d}"
                 name = match.group(2).strip()
-                qty = safe_int(match.group(3), default=1)
-                unit_price = safe_float(match.group(4), default=0.0)
+                qty = safe_float(match.group(3), default=1.0)
+                if qty <= 0:
+                    qty = 1.0
+                unit_val = (match.group(4) or "").strip() or _extract_unit_token(name)
+                unit_price = safe_float(match.group(5), default=0.0)
                 
-                if unit_price > 0 and len(name) > 2:
+                if unit_price > 0 and len(name) > 2 and not _is_summary_or_footer_row(name, unit=unit_val, qty=qty, rate=unit_price):
                     items.append(ProcurementLineItem(
                         item_id=extracted_id,
                         name=name,
@@ -602,7 +675,8 @@ class ProcurementParserTool:
                         category="Municipal Asset",
                         quantity=qty,
                         quoted_unit_price=unit_price,
-                        quoted_total_price=round(unit_price * qty, 2)
+                        quoted_total_price=round(unit_price * qty, 2),
+                        unit=unit_val,
                     ))
                     item_counter += 1
                     continue

@@ -90,6 +90,33 @@ _SKIP_DESC = ("total", "grand total", "subtotal", "sub-total", "vat",
               "tax", "signature", "authorized signature", "page",
               "মোট", "সর্বমোট")
 
+_NON_ITEM_SUMMARY_RE = re.compile(
+    r"(?i)^(?:"
+    r"\(?part[\s\-]*[a-z]\)?(?:\s*total|\s*[-:]\s*total|\s+total|\b)|\s*total\s+(?:of|for|tk\.?|bdt|usd|amount|cost|price|carried|brought|page)\b|"
+    r"(?:grand\s+|sub[\s\-]?)?total(?:\s|$|\s*[:\-(])|"
+    r"carried\s+(?:over|forward)|brought\s+(?:forward|over)|"
+    r"n\.?b\.?\s*[:\-]|notes?\s*[:\-]|"
+    r"add\s+govt|say,?\s+total|"
+    r"মোট|সর্বমোট|উপ[\s\-]?মোট"
+    r")"
+)
+_PURE_NUMERIC_DESC_RE = re.compile(r"^[\d\s,\.\-/\(\)]+$")
+
+
+def _is_non_item_summary(desc: str, unit: str = "", qty: Optional[float] = None) -> bool:
+    """Return True when a row description is a subtotal/part-total/note/year banner."""
+    s = (desc or "").strip()
+    if not s:
+        return True
+    if s.lower() in _SKIP_DESC or _NON_ITEM_SUMMARY_RE.match(s):
+        return True
+    if _PURE_NUMERIC_DESC_RE.match(s):
+        return True
+    low = s.lower()
+    if not (unit or "").strip() and qty is None and ("total" in low or low.startswith("part-")):
+        return True
+    return False
+
 
 # ---------------------------------------------------------------------------
 # PG3 parse-precision filter (see module docstring).
@@ -809,6 +836,12 @@ def _parse_table_rows(rows: List[List[Any]], page_no: int,
             rate = round(amount / qty, 2)
         if amount is None and rate is not None and qty:
             amount = round(rate * qty, 2)
+        if _is_non_item_summary(desc, unit=unit, qty=qty):
+            pending_desc.clear()
+            pending_desc_has_serial.clear()
+            pending_sl = ""
+            pending_suspect = False
+            return
         # Normalise the serial: the source OCR merges cells ("141" for
         # 14, "9 10" for 9, "5 5(a)." for 5(a)) — keep only the leading
         # serial pattern. Cosmetic only; the audit never keys on it.
@@ -858,10 +891,12 @@ def _parse_table_rows(rows: List[List[Any]], page_no: int,
                 "qty" in cols and len(r) > cols["qty"]
                 and r[cols["qty"]].strip().lower() in ("quantity", "qty")):
             continue
-        # Sub-total / VAT / AIT rows are not items.
-        _d0 = r[cols["description"]].strip().lower() if cols["description"] < len(r) else ""
+        # Sub-total / VAT / AIT / Part-total / Note / Year-only rows are not items.
+        _d0 = r[cols["description"]].strip() if cols["description"] < len(r) else ""
+        if _d0 and _NON_ITEM_SUMMARY_RE.match(_d0) or (_d0 and _PURE_NUMERIC_DESC_RE.match(_d0)):
+            continue
         if re.match(r"(sub[\s\-]?total|total\s+amount|add\s+govt|say,?\s+total)",
-                    _d0):
+                    _d0.lower()):
             continue
         stats["rows_seen"] = stats.get("rows_seen", 0) + 1
         desc = r[cols["description"]] if cols["description"] < len(r) else ""
@@ -981,8 +1016,8 @@ def parse_pdf_text_fallback(text: str, page_no: int,
             continue
         if not in_table:
             continue
-        if low.startswith(("total", "grand total", "subtotal", "মোট",
-                           "signature", "page ")):
+        if low.startswith(("total", "grand total", "subtotal", "sub-total", "মোট",
+                           "সর্বমোট", "signature", "page ", "n.b", "carried ", "brought ")) or _NON_ITEM_SUMMARY_RE.match(line.strip()) or _PURE_NUMERIC_DESC_RE.match(line.strip()):
             continue
         parts = [p.strip() for p in re.split(r"[\t|]+|\s{2,}", line) if p.strip()]
         if len(parts) >= 3:
@@ -1238,7 +1273,7 @@ def rescue_items_from_text(text: str, page_no: int,
     for ln in lines[start:]:
         if re.match(r"(?i)^page\s+\d+\s+of\s+\d+", ln):
             continue
-        if ln.lower().startswith(("total", "sub-total", "grand total")):
+        if ln.lower().startswith(("total", "sub-total", "subtotal", "grand total", "n.b", "carried ", "brought ")) or _NON_ITEM_SUMMARY_RE.match(ln.strip()):
             continue
         # Lone serial line ("1" on its own line): starts an item.
         m_only = _SL_ONLY_RE.match(ln)

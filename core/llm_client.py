@@ -489,14 +489,16 @@ class LLMClient:
 
         system_instruction = (
             "You are a forensic public procurement document extraction engine. "
-            "Extract all procurement line items from the provided tender/BOQ document. "
+            "Extract ONLY genuine procurement line items from the provided tender/BOQ document. "
+            "STRICT EXCLUSION RULE: Do NOT extract section banners ('(Part-A) Total', 'Civil Work BoQ'), subtotals, grand totals, VAT/AIT rows, footnotes ('N.B:', 'Note:'), signatures, or standalone years like '2026'. Every extracted item MUST represent a purchasable good or work item with a real quantity or unit of measure.\n"
             "CRITICAL INSTRUCTION: Separate the Item Code/ID from the Product Name. "
             "For example, if an item is 'CIV-049 20-Ton Hydraulic Excavator', 'item_id' is 'CIV-049' "
             "and 'name' is '20-Ton Hydraulic Excavator'. Never put just an item code in 'name'. "
             "Return strictly a raw JSON array of objects with keys: "
             "'item_id' (str), 'name' (str, full descriptive product name without code), "
-            "'specification' (str, technical specifications/model), 'category' (str), "
-            "'quantity' (int), 'quoted_unit_price' (float). "
+            "'specification' (str, full technical specs including RAM/SSD/monitor/cable-length/dimensions), 'category' (str), "
+            "'unit' (str, exact Unit of Measure such as 'Cum', 'Sqm', 'Kg', 'Box', 'Roll', 'Each', 'Set'), "
+            "'quantity' (float), 'quoted_unit_price' (float), 'quoted_total_price' (float). "
             "Do not include markdown fences or conversational text."
         )
 
@@ -540,19 +542,29 @@ class LLMClient:
         return None
 
     @classmethod
-    def resolve_semantic_category(cls, item_name: str, specification: str = "") -> Optional[Dict[str, Any]]:
+    def resolve_semantic_category(
+        cls,
+        item_name: str,
+        specification: str = "",
+        unit: str = "",
+        currency: str = "USD",
+    ) -> Optional[Dict[str, Any]]:
         if not cls.is_available():
             return None
 
+        unit_label = unit or "single unit"
         system_instruction = (
-            "You are a procurement catalog resolution engine. Given a line item from a government tender, "
-            "identify its standard commercial product category, standard wholesale benchmark search term, "
-            "and estimated fair retail price in USD. "
+            "You are a forensic procurement catalog resolution engine. Given a line item from a government tender, "
+            "identify its standard commercial product category, precise commercial search term, "
+            "and estimated fair wholesale price strictly in USD for ONE requested unit of measure.\n"
+            "STRICT RULES:\n"
+            f"1. Unit Lock: Price must be strictly per 1 '{unit_label}' (e.g., 1 Sqm != 1 Sqft; 1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft). NEVER return a whole building, full wall, or entire window set price if the unit is Sqm or Cum.\n"
+            "2. Bundle & Bulk Packaging Rule: If the item itself is a bundle (e.g. 'Core i7 PC + 24-inch Monitor + Windows 11 Pro') or bulk box/roll (e.g. '305m Cat6 Box'), estimate the combined price of the ENTIRE specified bundle/box, NOT a standalone monitor or short cable.\n"
             "Return strictly a JSON object with keys: "
-            "'normalized_category' (str), 'search_term' (str), 'estimated_fair_price_usd' (float)."
+            "'normalized_category' (str), 'search_term' (str), 'estimated_fair_price_usd' (float, per 1 unit)."
         )
 
-        prompt = f"Item: {item_name}\nSpecification: {specification}"
+        prompt = f"Item: {item_name}\nSpecification: {specification}\nRequested Unit: 1 {unit_label} | Tender Currency: {currency}"
         raw_res = cls.complete(prompt, system_instruction)
         if not raw_res:
             return None
@@ -573,7 +585,13 @@ class LLMClient:
             return None
 
     @classmethod
-    def generate_smart_search_queries(cls, item_name: str, specification: str = "", category: str = "") -> Optional[Dict[str, str]]:
+    def generate_smart_search_queries(
+        cls,
+        item_name: str,
+        specification: str = "",
+        category: str = "",
+        unit: str = "",
+    ) -> Optional[Dict[str, str]]:
         """
         AI Forensic Search Query Formulation:
         Transforms messy, verbose, or unstructured tender line item descriptions
@@ -589,20 +607,20 @@ class LLMClient:
         if not cls.is_available():
             return None
 
+        unit_label = unit or "single unit"
         system_instruction = (
             "You are a forensic commercial procurement price search engineer. "
             "Given an item from an invoice or tender (which often contains tender legalese like "
             "'Supply of', 'Providing and fixing', 'Turnkey', internal codes, or verbose warranties), "
             "formulate precise, commercial product search queries suitable for e-commerce and wholesale pricing lookup.\n"
             "Rules:\n"
-            "1. 'primary_query': Extract the exact commercial product name and critical technical specs (model, size, capacity). "
-            "Strip internal codes (e.g. CIV-049, IT-008), filler words ('Supply of', 'Installation', 'Turnkey basis'), and warranty text.\n"
-            "2. 'generic_query': Provide the standard commercial product category name as a fallback.\n"
+            "1. 'primary_query': Extract the exact commercial product name, unit scale/bulk packaging (e.g., '305m Cat6 box', 'per sqm'), and ALL bundle components (e.g., 'Core i7 PC + 24 Monitor + Windows 11 Pro'). Strip internal codes (e.g. CIV-049, IT-008) and tender filler ('Supply of', 'Turnkey basis').\n"
+            "2. 'generic_query': Provide the standard commercial product category name including unit/bundle scale if applicable.\n"
             "Return strictly a JSON object with keys 'primary_query' (str) and 'generic_query' (str). "
             "No conversational markdown, explanation, or commentary."
         )
 
-        prompt = f"Item Name: {item_name}\nSpecification: {specification}\nCategory: {category}"
+        prompt = f"Item Name: {item_name}\nSpecification: {specification}\nCategory: {category}\nUnit of Measure: {unit_label}"
         raw_res = cls.complete(prompt, system_instruction)
         if not raw_res:
             return None
@@ -652,10 +670,11 @@ class LLMClient:
             f"Target Currency: {target_cur} ({cur_sym}) | Target Unit: 1 {unit_label}.\n"
             "Extract the genuine COMMERCIAL / WHOLESALE SINGLE-UNIT purchase price from the inspected web pages.\n"
             "Strict Forensic Rules:\n"
-            f"1. Match ONLY the exact product/material and compute the price for ONE ({unit_label}), NOT full-building costs, multi-pack boxes, or accessories.\n"
-            "2. Multi-Pack Rule: If a listing states a pack/box quantity (e.g., 'Box of 25 for $50.99' or '50kg bag for ৳550'), divide to get the price for 1 requested unit if unit matches.\n"
-            "3. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
-            f"4. Currency Rule: Prefer prices already listed in {target_cur}. Report which currency the price was printed in ('BDT' or 'USD') under 'extracted_currency'.\n"
+            f"1. Unit & Metric/Imperial Conversion Rule: Match ONLY 1 '{unit_label}'. Evaluate strictly per 1 {unit_label} (e.g. per 1 Square Meter or 1 Cubic Meter), NOT per Square Foot or whole assembly. If a page quotes per Sqft and target is Sqm, multiply by 10.764; if per Cft and target is Cum, multiply by 35.315.\n"
+            "2. Bundle & Bulk Packaging Rule: If the tender item itself is a bundle (e.g., Core i7 PC + 24\" Monitor + Windows 11 Pro) or a bulk spool/box (e.g., 305m Cat6 Box / 1 Roll / 1 Drum), extract the combined market price of the ENTIRE bundle/box, NOT a single monitor or short patch cable.\n"
+            "3. Multi-Pack Rule: ONLY when the tender requests 1 loose piece/item (NOT a Box/Roll/Lot) and the web listing quotes a multi-pack (e.g. 'Box of 25 patches for $50.99'), divide by pack count to get 1 piece.\n"
+            "4. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
+            f"5. Currency Rule: Prefer prices already listed in {target_cur}. Report which currency the price was printed in ('BDT' or 'USD') under 'extracted_currency'.\n"
             "Return STRICTLY JSON with keys:\n"
             "- 'extracted_price': float (numeric price for 1 unit in 'extracted_currency', or null if no trustworthy match)\n"
             "- 'extracted_currency': str ('BDT' or 'USD')\n"

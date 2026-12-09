@@ -197,7 +197,7 @@ class MarketVerifierTool:
             "evidence": "https://cisco.com/c/en/us/products/switches/pricing"
         },
         "cat6 cable spool": {
-            "keywords": ["cat6 spool", "cable spool", "network cable spool", "cat6 305m", "spool 305m", "spool (305m)", "utp cable 305m", "305m spool", "cat6 roll", "cat6 drum"],
+            "keywords": ["cat6 spool", "cable spool", "network cable spool", "cat6 305m", "305m", "305 meter", "cat6 box", "cat6 cable box", "utp cable box", "spool 305m", "spool (305m)", "utp cable 305m", "305m spool", "cat6 roll", "cat6 drum"],
             "base_fair_price": 165.0,
             "range": "$130 - $210 (305m Drum Spool)",
             "source": "Industrial IT Structured Cabling Wholesale Schedule (305m Spool Roll)",
@@ -379,15 +379,43 @@ class MarketVerifierTool:
         return clean_query if clean_query else item_name
 
     @classmethod
-    def get_optimized_queries(cls, item_name: str, specification: str = "", category: str = "") -> List[str]:
+    def get_optimized_queries(
+        cls,
+        item_name: str,
+        specification: str = "",
+        category: str = "",
+        unit: str = "",
+    ) -> List[str]:
         """
         AI Forensic Search Query Formulation:
-        Combines deterministic regex normalization with clean hardware query fallbacks.
+        Combines deterministic regex normalization with unit-aware and bundle/bulk-preserving fallbacks.
         """
         heuristic_query = cls._build_search_query(item_name, specification)
         queries: List[str] = []
 
-        if heuristic_query:
+        raw_full = f"{item_name} {specification}".strip()
+        bundle_tags = []
+        length_m = re.search(r'\b(\d+\s*(?:m|meter|meters|ft|feet))\b', raw_full, re.IGNORECASE)
+        if length_m and length_m.group(1).lower() not in heuristic_query.lower():
+            bundle_tags.append(length_m.group(1))
+        if ("monitor" in raw_full.lower() or "windows" in raw_full.lower()) and "monitor" not in heuristic_query.lower():
+            bundle_tags.append("with monitor")
+
+        unit_clean = (unit or "").strip()
+        specific_uom = unit_clean.lower() in (
+            "sqm", "sq.m", "m2", "sqft", "sft", "cum", "cu.m", "m3", "cft",
+            "box", "roll", "spool", "drum", "bag", "kg", "ton", "mt", "rm", "rft", "ltr"
+        )
+
+        primary = heuristic_query
+        if bundle_tags:
+            primary = f"{heuristic_query} {' '.join(bundle_tags)}".strip()
+        if specific_uom and unit_clean.lower() not in primary.lower():
+            primary = f"{primary} per {unit_clean}".strip()
+
+        if primary:
+            queries.append(primary)
+        if heuristic_query and heuristic_query not in queries:
             queries.append(heuristic_query)
 
         # Simplified query fallback without generation/mount/filler specs
@@ -398,7 +426,7 @@ class MarketVerifierTool:
 
         if LLMClient.is_available():
             try:
-                ai_queries = LLMClient.generate_smart_search_queries(item_name, specification, category)
+                ai_queries = LLMClient.generate_smart_search_queries(item_name, specification, category, unit=unit_clean)
                 if ai_queries:
                     pq = (ai_queries.get("primary_query") or "").strip()
                     gq = (ai_queries.get("generic_query") or "").strip()
@@ -775,7 +803,8 @@ class MarketVerifierTool:
         fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
         cdp_url = (getattr(AuditConfig, "OBSCURA_CDP_URL", "") or "http://127.0.0.1:9222").rstrip("/")
 
-        search_q = f"{query} price in Bangladesh BDT" if is_bdt else f"{query} wholesale unit price USD"
+        unit_hint = f" per {unit}" if unit and unit.lower() not in query.lower() and unit.lower() not in ("unit", "each", "nos", "pcs") else ""
+        search_q = f"{query}{unit_hint} price in Bangladesh BDT" if is_bdt else f"{query}{unit_hint} wholesale unit price USD"
         search_urls = [
             f"https://html.duckduckgo.com/html/?q={quote_plus(search_q)}",
             f"https://www.bing.com/search?q={quote_plus(search_q)}",
@@ -1032,7 +1061,7 @@ class MarketVerifierTool:
                 )
 
         target_cur = "BDT" if is_bdt else "USD"
-        search_queries = cls.get_optimized_queries(item_name, specification)
+        search_queries = cls.get_optimized_queries(item_name, specification, unit=unit)
         primary_query = search_queries[0] if search_queries else item_name
 
         # 1. Try Fresh Real-Time Web Browser / Search First with AI Multi-Query
@@ -1102,7 +1131,9 @@ class MarketVerifierTool:
 
         # 3. Targeted AI Semantic Resolution (Only invoked when Web Search + Catalog fail)
         if LLMClient.is_available():
-            semantic_meta = LLMClient.resolve_semantic_category(primary_query, specification)
+            semantic_meta = LLMClient.resolve_semantic_category(
+                primary_query, specification, unit=unit, currency=target_cur
+            )
             if semantic_meta and isinstance(semantic_meta, dict):
                 search_term = str(semantic_meta.get("search_term") or primary_query).strip()
                 if search_term:
@@ -1135,12 +1166,21 @@ class MarketVerifierTool:
                             historical_benchmark_range="Fresh Semantic Browser/Web Search"
                         )
                 elif semantic_meta and safe_float(semantic_meta.get("estimated_fair_price_usd"), 0.0) > 0:
-                    ai_usd = safe_float(semantic_meta.get("estimated_fair_price_usd"))
-                    fair_out = round(ai_usd * fx, 2) if is_bdt else ai_usd
+                    est_val = safe_float(semantic_meta.get("estimated_fair_price_usd"))
+                    est_cur = str(semantic_meta.get("currency") or "USD").upper()
+                    if is_bdt and est_cur == "USD":
+                        fair_out = round(est_val * fx, 2)
+                        src = f"AI Live Catalog Estimation [Converted @ ৳{fx}/USD]"
+                    elif (not is_bdt) and est_cur == "BDT":
+                        fair_out = round(est_val / fx, 2)
+                        src = f"AI Live Catalog Estimation [Converted @ ৳{fx}/USD]"
+                    else:
+                        fair_out = round(est_val, 2)
+                        src = "AI Live Catalog Estimation"
                     return MarketBenchmark(
                         item_name=item_name,
                         fair_market_unit_price=fair_out,
-                        price_source="AI Live Catalog Estimation" + (f" [Converted @ ৳{fx}/USD]" if is_bdt else ""),
+                        price_source=src,
                         confidence_score=0.86,
                         evidence_url="https://civicaudit.ai/llm-resolver",
                         historical_benchmark_range="LLM Market Resolution"
