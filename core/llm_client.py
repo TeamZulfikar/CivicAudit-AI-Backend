@@ -128,7 +128,7 @@ class LLMClient:
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt}
                 ],
-                "temperature": 0.1,
+                "temperature": 0.0,
                 "max_tokens": 2048
             }
             try:
@@ -180,7 +180,7 @@ class LLMClient:
                         {"role": "system", "content": system_instruction},
                         {"role": "user", "content": prompt}
                     ],
-                    temperature=0.1,
+                    temperature=0.0,
                     max_tokens=2048
                 )
                 cls._groq_active_key_index = idx
@@ -216,7 +216,7 @@ class LLMClient:
                             {"role": "system", "content": system_instruction},
                             {"role": "user", "content": prompt}
                         ],
-                        temperature=0.1,
+                        temperature=0.0,
                         max_tokens=2048
                     )
                     cls._groq_active_key_index = idx
@@ -257,7 +257,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1,
+            "temperature": 0.0,
             "max_tokens": 2048
         }
         try:
@@ -282,7 +282,7 @@ class LLMClient:
         headers = {"Content-Type": "application/json"}
         payload = {
             "contents": [{"parts": [{"text": f"{system_instruction}\n\n{prompt}"}]}],
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048}
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048}
         }
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=8.0)
@@ -310,7 +310,7 @@ class LLMClient:
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.1
+                temperature=0.0
             )
             return completion.choices[0].message.content
         except Exception as e:
@@ -366,7 +366,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1
+            "temperature": 0.0
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=8.0)
@@ -392,7 +392,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1
+            "temperature": 0.0
         }
         try:
             resp = requests.post(url, json=payload, timeout=10.0)
@@ -423,7 +423,7 @@ class LLMClient:
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.1
+            "temperature": 0.0
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=8.0)
@@ -489,14 +489,16 @@ class LLMClient:
 
         system_instruction = (
             "You are a forensic public procurement document extraction engine. "
-            "Extract all procurement line items from the provided tender/BOQ document. "
+            "Extract ONLY genuine procurement line items from the provided tender/BOQ document. "
+            "STRICT EXCLUSION RULE: Do NOT extract section banners ('(Part-A) Total', 'Civil Work BoQ'), subtotals, grand totals, VAT/AIT rows, footnotes ('N.B:', 'Note:'), signatures, or standalone years like '2026'. Every extracted item MUST represent a purchasable good or work item with a real quantity or unit of measure.\n"
             "CRITICAL INSTRUCTION: Separate the Item Code/ID from the Product Name. "
             "For example, if an item is 'CIV-049 20-Ton Hydraulic Excavator', 'item_id' is 'CIV-049' "
             "and 'name' is '20-Ton Hydraulic Excavator'. Never put just an item code in 'name'. "
             "Return strictly a raw JSON array of objects with keys: "
             "'item_id' (str), 'name' (str, full descriptive product name without code), "
-            "'specification' (str, technical specifications/model), 'category' (str), "
-            "'quantity' (int), 'quoted_unit_price' (float). "
+            "'specification' (str, full technical specs including RAM/SSD/monitor/cable-length/dimensions), 'category' (str), "
+            "'unit' (str, exact Unit of Measure such as 'Cum', 'Sqm', 'Kg', 'Box', 'Roll', 'Each', 'Set'), "
+            "'quantity' (float), 'quoted_unit_price' (float), 'quoted_total_price' (float). "
             "Do not include markdown fences or conversational text."
         )
 
@@ -540,19 +542,32 @@ class LLMClient:
         return None
 
     @classmethod
-    def resolve_semantic_category(cls, item_name: str, specification: str = "") -> Optional[Dict[str, Any]]:
+    def resolve_semantic_category(
+        cls,
+        item_name: str,
+        specification: str = "",
+        unit: str = "",
+        currency: str = "USD",
+        domain_skill: str = "",
+    ) -> Optional[Dict[str, Any]]:
         if not cls.is_available():
             return None
 
+        unit_label = unit or "single unit"
+        skill_block = domain_skill.strip() if domain_skill else (
+            f"1. Unit Lock: Price must be strictly per 1 '{unit_label}' (1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft).\n"
+            "2. Bundle Rule: Evaluate complete bundles/boxes (e.g. PC+Monitor+OS, 305m Box), not partial accessories."
+        )
         system_instruction = (
-            "You are a procurement catalog resolution engine. Given a line item from a government tender, "
-            "identify its standard commercial product category, standard wholesale benchmark search term, "
-            "and estimated fair retail price in USD. "
+            "You are a forensic procurement catalog resolution engine. Given a line item from a government tender, "
+            "identify its standard commercial product category, precise commercial search term, "
+            "and estimated fair wholesale price strictly in USD for ONE requested unit of measure.\n"
+            f"Active Domain Skill:\n{skill_block}\n"
             "Return strictly a JSON object with keys: "
-            "'normalized_category' (str), 'search_term' (str), 'estimated_fair_price_usd' (float)."
+            "'normalized_category' (str), 'search_term' (str), 'estimated_fair_price_usd' (float, per 1 unit)."
         )
 
-        prompt = f"Item: {item_name}\nSpecification: {specification}"
+        prompt = f"Item: {item_name}\nSpecification: {specification}\nRequested Unit: 1 {unit_label} | Tender Currency: {currency}"
         raw_res = cls.complete(prompt, system_instruction)
         if not raw_res:
             return None
@@ -573,7 +588,13 @@ class LLMClient:
             return None
 
     @classmethod
-    def generate_smart_search_queries(cls, item_name: str, specification: str = "", category: str = "") -> Optional[Dict[str, str]]:
+    def generate_smart_search_queries(
+        cls,
+        item_name: str,
+        specification: str = "",
+        category: str = "",
+        unit: str = "",
+    ) -> Optional[Dict[str, str]]:
         """
         AI Forensic Search Query Formulation:
         Transforms messy, verbose, or unstructured tender line item descriptions
@@ -589,20 +610,20 @@ class LLMClient:
         if not cls.is_available():
             return None
 
+        unit_label = unit or "single unit"
         system_instruction = (
             "You are a forensic commercial procurement price search engineer. "
             "Given an item from an invoice or tender (which often contains tender legalese like "
             "'Supply of', 'Providing and fixing', 'Turnkey', internal codes, or verbose warranties), "
             "formulate precise, commercial product search queries suitable for e-commerce and wholesale pricing lookup.\n"
             "Rules:\n"
-            "1. 'primary_query': Extract the exact commercial product name and critical technical specs (model, size, capacity). "
-            "Strip internal codes (e.g. CIV-049, IT-008), filler words ('Supply of', 'Installation', 'Turnkey basis'), and warranty text.\n"
-            "2. 'generic_query': Provide the standard commercial product category name as a fallback.\n"
+            "1. 'primary_query': Extract the exact commercial product name, unit scale/bulk packaging (e.g., '305m Cat6 box', 'per sqm'), and ALL bundle components (e.g., 'Core i7 PC + 24 Monitor + Windows 11 Pro'). Strip internal codes (e.g. CIV-049, IT-008) and tender filler ('Supply of', 'Turnkey basis').\n"
+            "2. 'generic_query': Provide the standard commercial product category name including unit/bundle scale if applicable.\n"
             "Return strictly a JSON object with keys 'primary_query' (str) and 'generic_query' (str). "
             "No conversational markdown, explanation, or commentary."
         )
 
-        prompt = f"Item Name: {item_name}\nSpecification: {specification}\nCategory: {category}"
+        prompt = f"Item Name: {item_name}\nSpecification: {specification}\nCategory: {category}\nUnit of Measure: {unit_label}"
         raw_res = cls.complete(prompt, system_instruction)
         if not raw_res:
             return None
@@ -630,45 +651,59 @@ class LLMClient:
         cls,
         product_query: str,
         snippets: List[Dict[str, str]],
-        quoted_unit_price: float = 0.0
+        quoted_unit_price: float = 0.0,
+        unit: str = "",
+        currency: str = "USD",
+        domain_skill: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
-        AI Forensic Price Scraper / Evaluator:
-        Reads web search titles and snippets (from DuckDuckGo / Serper / Tavily) to extract the
-        genuine commercial/wholesale single-unit price in USD.
-        Filters out delivery fees, accessories, monthly installments, or MSRP anchors.
+        AI Forensic Browser Page & Search Evaluator:
+        Reads live browser DOM extracts (from Obscura Deep Browser visits across real sites)
+        or search snippets to extract the genuine single-unit commercial/wholesale price
+        in the exact target currency (BDT or USD) and unit of measure.
         """
         if not cls.is_available() or not snippets:
             return None
 
+        target_cur = (currency or "USD").upper()
+        cur_sym = "৳" if target_cur == "BDT" else "$"
+        unit_label = unit or "single unit"
+        domain_rule = domain_skill.strip() if domain_skill else (
+            f"Match strictly 1 '{unit_label}' (1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft) and preserve full bundle/box scope."
+        )
+
         system_instruction = (
-            "You are a forensic commercial procurement price auditor. "
-            "You are given search result snippets from wholesale and retail suppliers for a specific product. "
-            "Extract the genuine single-unit commercial or wholesale purchase price in USD.\n"
-            "Strict Guidelines:\n"
-            "1. Ignore shipping/delivery fees, accessory add-ons, monthly lease/installment amounts, and discount savings.\n"
-            "2. Extract the price for 1 unit (e.g. if price is per box of 10, calculate price for 1 unit if stated).\n"
-            "3. Reject irrelevant items, replacement spare parts, or toys/mini models.\n"
-            "Return strictly JSON with keys:\n"
-            "- 'extracted_price': float (or null if no genuine price is found)\n"
-            "- 'confidence': float (between 0.70 and 0.98)\n"
-            "- 'source_title': str (the title of the source where the price was found)"
+            "You are a forensic commercial procurement price auditor reading live web browser pages.\n"
+            f"Target Currency: {target_cur} ({cur_sym}) | Target Unit: 1 {unit_label}.\n"
+            f"Active Domain Skill: {domain_rule}\n"
+            "Core Extraction Rules:\n"
+            "1. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
+            f"2. Prefer prices already listed in {target_cur} and report 'extracted_currency' ('BDT' or 'USD').\n"
+            "Return STRICTLY JSON with keys:\n"
+            "- 'extracted_price': float (numeric price for 1 unit in 'extracted_currency', or null if no trustworthy match)\n"
+            "- 'extracted_currency': str ('BDT' or 'USD')\n"
+            "- 'confidence': float (0.70 to 0.98)\n"
+            "- 'source_title': str (site/product title where price was verified)\n"
+            "- 'source_url': str (URL from the inspected pages, if provided)"
         )
 
         formatted_snippets = []
-        for idx, s in enumerate(snippets[:5], 1):
+        for idx, s in enumerate(snippets[:6], 1):
             title = s.get("title", "")
+            url = s.get("url", "")
             snippet = s.get("body", "") or s.get("snippet", "")
             if title or snippet:
-                formatted_snippets.append(f"Result {idx}: [{title}] - {snippet}")
+                url_part = f" (URL: {url})" if url else ""
+                formatted_snippets.append(f"Source {idx}: [{title}]{url_part}\n{snippet[:1800]}")
 
         if not formatted_snippets:
             return None
 
         prompt = (
-            f"Product: {product_query}\n"
-            f"Tender Quoted Unit Price: ${quoted_unit_price:,.2f}\n"
-            f"Search Snippets:\n" + "\n".join(formatted_snippets)
+            f"Product / Item: {product_query}\n"
+            f"Required Unit: 1 {unit_label} | Required Currency: {target_cur}\n"
+            f"Tender Quoted Unit Price: {cur_sym}{quoted_unit_price:,.2f}\n\n"
+            f"Inspected Browser Pages / Snippets:\n" + "\n---\n".join(formatted_snippets)
         )
 
         raw_res = cls.complete(prompt, system_instruction)
@@ -687,10 +722,15 @@ class LLMClient:
             if isinstance(data, dict):
                 price = safe_float(data.get("extracted_price"), 0.0)
                 if price > 0.0:
+                    ext_cur = str(data.get("extracted_currency") or target_cur).strip().upper()
+                    if ext_cur not in ("BDT", "USD"):
+                        ext_cur = target_cur
                     return {
                         "fair_price": price,
+                        "extracted_currency": ext_cur,
                         "confidence": min(0.98, max(0.70, safe_float(data.get("confidence"), 0.92))),
-                        "source_title": str(data.get("source_title", "Live Commercial Web Listing"))
+                        "source_title": str(data.get("source_title", "Live Commercial Web Page")),
+                        "source_url": str(data.get("source_url", "")),
                     }
         except Exception as e:
             logger.warning(f"Failed to parse LLM price extraction: {e}")

@@ -7,6 +7,7 @@ from core.tools.market_verifier import MarketVerifierTool
 from core.tools.anomaly_engine import AnomalyEngineTool
 from core.tools.dossier_generator import DossierGeneratorTool
 from core.agents.consensus_council import MultiAgentPriceCouncil
+from core.tools.domain_skills import classify_domain, normalize_unit, check_boq_arithmetic
 from config import AuditConfig
 
 logger = logging.getLogger("CivicAudit.Orchestrator")
@@ -78,7 +79,21 @@ class CivicAuditOrchestrator:
                 "step": "Extracting structured line-items and procurement specifications"
             }
         )
-        if "items" in tender_source_data or any(k in tender_source_data for k in ["line_items", "boq_items"]):
+        explicit_cur = str(tender_source_data.get("currency") or "").strip().upper()
+        if explicit_cur not in ("BDT", "USD"):
+            explicit_cur = ""
+
+        if tender_source_data.get("boq_rows"):
+            meta_ctx = f"{tender_id} {title} {procuring_entity} {tender_source_data.get('filename', '')}"
+            detected_cur = explicit_cur or self.parser.detect_currency(
+                tender_source_data.get("raw_text", ""),
+                boq_rows=tender_source_data.get("boq_rows"),
+                metadata_text=meta_ctx,
+            )
+            line_items = self.parser.parse_from_boq_rows(tender_source_data["boq_rows"], currency=detected_cur)
+            if not line_items and tender_source_data.get("raw_text"):
+                line_items = self.parser.parse_from_text(tender_source_data["raw_text"])
+        elif "items" in tender_source_data or any(k in tender_source_data for k in ["line_items", "boq_items"]):
             line_items = self.parser.parse_from_json(tender_source_data)
         else:
             raw_text = tender_source_data.get("raw_text", "")
@@ -97,16 +112,39 @@ class CivicAuditOrchestrator:
             else:
                 line_items = self.parser.parse_from_text(raw_text)
 
+        # Enforce explicit currency mode (BDT or USD) selected by user when provided
+        if explicit_cur:
+            for item in line_items:
+                item.currency = explicit_cur
+        elif line_items and tender_source_data.get("raw_text"):
+            inferred_cur = self.parser.detect_currency(tender_source_data.get("raw_text", ""))
+            if inferred_cur == "BDT":
+                for item in line_items:
+                    item.currency = "BDT"
+
         total_items = max(1, len(line_items))
+        domain_counts: Dict[str, int] = {}
+        math_warnings = 0
+        for item in line_items:
+            if getattr(item, "unit", ""):
+                item.unit = normalize_unit(item.unit)
+            dom = classify_domain(item.name, item.specification, getattr(item, "unit", ""))
+            domain_counts[dom] = domain_counts.get(dom, 0) + 1
+            math_ok, _ = check_boq_arithmetic(item.quoted_unit_price, item.quantity, item.quoted_total_price)
+            if not math_ok:
+                math_warnings += 1
+
+        dom_summary = ", ".join(f"{k}:{v}" for k, v in domain_counts.items()) or "none"
+        math_status = f"⚠️ {math_warnings} Qty×Rate mismatch(es)" if math_warnings else "OK (0 mismatches)"
         self.log(
             "STAGE_1",
-            f"Successfully extracted {len(line_items)} procurement line items.",
+            f"Successfully extracted {len(line_items)} line items [Skills: {dom_summary} | BOQ Math Check: {math_status}].",
             line_items,
             progress={
                 "percentage": 15,
                 "stage": 1,
                 "stage_name": "Document Decomposition",
-                "step": f"Parsed {len(line_items)} line items ready for tribunal cross-examination",
+                "step": f"Parsed {len(line_items)} items (BOQ Math: {math_status})",
                 "total_items": len(line_items)
             }
         )
@@ -145,9 +183,10 @@ class CivicAuditOrchestrator:
                 pct_start = int(18 + ((idx - 1) / total_items) * 72)
                 anomalies_so_far = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
 
+                cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                 self.log(
                     "STAGE_2",
-                    f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: ${item.quoted_unit_price:,.2f})...",
+                    f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})...",
                     progress={
                         "percentage": pct_start,
                         "stage": 2,
@@ -160,7 +199,13 @@ class CivicAuditOrchestrator:
                         "anomalies_count": anomalies_so_far
                     }
                 )
-                raw_benchmark = self.verifier.query_benchmark(item.name, item.specification, item.quoted_unit_price)
+                raw_benchmark = self.verifier.query_benchmark(
+                    item.name,
+                    item.specification,
+                    item.quoted_unit_price,
+                    unit=getattr(item, "unit", ""),
+                    currency=getattr(item, "currency", "USD"),
+                )
 
                 self.check_cancel()
                 consensus_price, debate_transcript, summary = MultiAgentPriceCouncil.deliberate(item, raw_benchmark)
@@ -178,14 +223,14 @@ class CivicAuditOrchestrator:
 
                 self.log(
                     "DEBATE",
-                    f"🏛️ [Agent Debate on '{item.name}']: Floor ${raw_benchmark.fair_market_unit_price:,.2f} -> "
-                    f"Council Consensus Established at ${consensus_price:,.2f}",
+                    f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
+                    f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
                     debate_transcript,
                     progress={
                         "percentage": pct_end,
                         "stage": 2,
                         "stage_name": "Tribunal Consensus Established",
-                        "step": f"Consensus price: ${consensus_price:,.2f} (Quoted: ${item.quoted_unit_price:,.2f})",
+                        "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
                         "current_item_index": idx,
                         "total_items": len(line_items),
                         "current_item_name": item.name,
@@ -204,7 +249,7 @@ class CivicAuditOrchestrator:
                     self.log(
                         "ALERT",
                         f"⚠️ CRITICAL GOUGING CONFIRMED on '{item.name}': "
-                        f"Quoted ${item.quoted_unit_price:,.2f} vs Consensus ${consensus_price:,.2f} "
+                        f"Quoted {cur_sym}{item.quoted_unit_price:,.2f} vs Consensus {cur_sym}{consensus_price:,.2f} "
                         f"(+{finding.gouging_percentage:.1f}%)",
                         finding,
                         progress={
@@ -235,9 +280,10 @@ class CivicAuditOrchestrator:
                     pct_start = int(18 + ((idx - 1) / total_items) * 72)
                     anomalies_so_far = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
 
+                    cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                     self.log(
                         "STAGE_2",
-                        f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: ${item.quoted_unit_price:,.2f})...",
+                        f"[{idx}/{len(line_items)}] Conducting Fresh Live Inquiry on '{item.name}' (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})...",
                         progress={
                             "percentage": pct_start,
                             "stage": 2,
@@ -250,7 +296,13 @@ class CivicAuditOrchestrator:
                             "anomalies_count": anomalies_so_far
                         }
                     )
-                    raw_benchmark = self.verifier.query_benchmark(item.name, item.specification, item.quoted_unit_price)
+                    raw_benchmark = self.verifier.query_benchmark(
+                        item.name,
+                        item.specification,
+                        item.quoted_unit_price,
+                        unit=getattr(item, "unit", ""),
+                        currency=getattr(item, "currency", "USD"),
+                    )
                     batch_benchmarks.append(raw_benchmark)
 
                 # Step B: Convene Micro-Batch Multi-Agent Council (single LLM prompt for entire batch)
@@ -275,16 +327,17 @@ class CivicAuditOrchestrator:
                     pct_end = int(18 + (idx / total_items) * 72)
                     anomalies_updated = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
 
+                    cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                     self.log(
                         "DEBATE",
-                        f"🏛️ [Agent Debate on '{item.name}']: Floor ${raw_benchmark.fair_market_unit_price:,.2f} -> "
-                        f"Council Consensus Established at ${consensus_price:,.2f}",
+                        f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
+                        f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
                         debate_transcript,
                         progress={
                             "percentage": pct_end,
                             "stage": 2,
                             "stage_name": "Tribunal Consensus Established",
-                            "step": f"Consensus price: ${consensus_price:,.2f} (Quoted: ${item.quoted_unit_price:,.2f})",
+                            "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
                             "current_item_index": idx,
                             "total_items": len(line_items),
                             "current_item_name": item.name,
@@ -339,13 +392,15 @@ class CivicAuditOrchestrator:
             tender_id=tender_id,
             title=title,
             procuring_entity=procuring_entity,
-            findings=findings
+            findings=findings,
+            currency=getattr(line_items[0], "currency", "USD") if line_items else "USD",
         )
 
+        cur_sym = "৳" if getattr(dossier, "currency", "USD") == "BDT" else "$"
         self.log(
             "COMPLETED",
             f"Audit Complete! Overall Risk Score: {dossier.risk_score}/100. "
-            f"Total Taxpayer Funds at Risk: ${dossier.potential_taxpayer_loss:,.2f}",
+            f"Total Taxpayer Funds at Risk: {cur_sym}{dossier.potential_taxpayer_loss:,.2f}",
             dossier,
             progress={
                 "percentage": 100,

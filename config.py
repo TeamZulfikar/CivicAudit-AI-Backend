@@ -29,8 +29,10 @@ class AuditConfig:
     WARNING_THRESHOLD_PERCENT: float = float(os.getenv("WARNING_THRESHOLD_PERCENT", 30.0))
     CRITICAL_THRESHOLD_PERCENT: float = float(os.getenv("CRITICAL_THRESHOLD_PERCENT", 75.0))
     
-    # Currency
+    # Currency & PWD SoR Regional Settings
     DEFAULT_CURRENCY: str = os.getenv("DEFAULT_CURRENCY", "$")
+    FX_BDT_PER_USD: float = float(os.getenv("FX_BDT_PER_USD", "124.75"))
+    DEFAULT_ZONE: str = os.getenv("PWD_ZONE", "dhaka")
     
     # Universal Multi-Provider LLM Settings
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "auto")  # auto, openrouter, groq, deepseek, gemini, openai, anthropic, mistral, local, custom
@@ -104,7 +106,11 @@ class AuditConfig:
     CUSTOM_LLM_API_KEY: str = os.getenv("CUSTOM_LLM_API_KEY", "")
     CUSTOM_LLM_MODEL: str = os.getenv("CUSTOM_LLM_MODEL", "")
 
-    # Live Search Engine API Keys (Optional - Free tier available)
+    # Live Search Engine API Keys & Priority (obscura_only | obscura_first | serper_first)
+    SEARCH_PRIORITY: str = os.getenv("SEARCH_PRIORITY", "obscura_only").lower()
+    OBSCURA_ENABLED: bool = os.getenv("OBSCURA_ENABLED", "true").lower() in ("true", "1", "yes")
+    OBSCURA_STRICT: bool = os.getenv("OBSCURA_STRICT", "false").lower() in ("true", "1", "yes")
+    OBSCURA_CDP_URL: str = os.getenv("OBSCURA_CDP_URL", "http://127.0.0.1:9222")
     TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "")
     SERPER_API_KEY: str = os.getenv("SERPER_API_KEY", "")
 

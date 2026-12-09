@@ -115,3 +115,502 @@ def test_json_metadata_not_parsed_as_items():
     assert items[0].name == "Standard Wired Optical USB Mouse (1000 DPI)"
     assert items[0].quantity == 100
     assert items[0].quoted_unit_price == 55.0
+
+def test_boq_rows_ingestion_preserves_float_qty_and_skips_duplicates():
+    """
+    Table-aware BoQ row ingestion must preserve fractional quantities (e.g. 17.54 cum),
+    skip duplicate schedule entries, and disambiguate repeated serial numbers.
+    """
+    boq_rows = [
+        {"sl": "16", "description": "RCC Slab Concrete (M25)", "unit_raw": "cum", "qty": 17.54, "rate_bdt": 10500.0, "amount_bdt": 184170.0},
+        {"sl": "16", "description": "Brickwork 1st Class", "unit_raw": "sqm", "qty": 81.92, "rate_bdt": 1200.0, "amount_bdt": 98304.0},
+        {"sl": "17", "description": "Duplicate Schedule Row", "unit_raw": "nos", "qty": 5.0, "rate_bdt": 500.0, "amount_bdt": 2500.0, "duplicate_of": "16"},
+    ]
+    items = ProcurementParserTool.parse_from_boq_rows(boq_rows, currency="BDT")
+    assert len(items) == 2
+    assert items[0].item_id == "16"
+    assert items[0].quantity == 17.54
+    assert items[0].unit == "cum"
+    assert items[0].quoted_total_price == 184170.0
+    assert items[1].item_id == "16#2"
+    assert items[1].quantity == 81.92
+
+def test_boq_parser_bengali_digits_and_module_import():
+    from core.tools.boq_parser import _BN_DIGITS
+    converted = "১৭.৫৪".translate(_BN_DIGITS)
+    assert converted == "17.54"
+
+def test_search_priority_obscura_first_and_serper_fallback(monkeypatch):
+    from config import AuditConfig
+    call_order = []
+
+    def fake_obscura(q, quoted=0.0, **kwargs):
+        call_order.append("obscura")
+        return None
+
+    def fake_serper(q, quoted=0.0):
+        call_order.append("serper")
+        return {"fair_price": 750.0, "source": "Serper Mock", "evidence": "https://google.com", "confidence": 0.95}
+
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "obscura_first")
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(fake_obscura))
+    monkeypatch.setattr(MarketVerifierTool, "_search_serper", staticmethod(fake_serper))
+
+    res = MarketVerifierTool._search_live_web_price("Desktop PC Core i5", 1000.0)
+    assert res is not None
+    assert res["fair_price"] == 750.0
+    assert call_order == ["obscura", "serper"]
+
+def test_search_priority_serper_first(monkeypatch):
+    from config import AuditConfig
+    call_order = []
+
+    def fake_obscura(q, quoted=0.0, **kwargs):
+        call_order.append("obscura")
+        return {"fair_price": 740.0, "source": "Obscura Mock", "evidence": "https://example.com", "confidence": 0.92}
+
+    def fake_serper(q, quoted=0.0):
+        call_order.append("serper")
+        return {"fair_price": 750.0, "source": "Serper Mock", "evidence": "https://google.com", "confidence": 0.95}
+
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "serper_first")
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(fake_obscura))
+    monkeypatch.setattr(MarketVerifierTool, "_search_serper", staticmethod(fake_serper))
+
+    res = MarketVerifierTool._search_live_web_price("Desktop PC Core i5", 1000.0)
+    assert res is not None
+    assert res["fair_price"] == 750.0
+    assert call_order == ["serper"]
+
+def test_obscura_fails_fast_when_cdp_offline(monkeypatch):
+    from config import AuditConfig
+    monkeypatch.setattr(AuditConfig, "OBSCURA_ENABLED", True)
+    monkeypatch.setattr(AuditConfig, "OBSCURA_CDP_URL", "http://127.0.0.1:59999")
+    assert MarketVerifierTool._search_obscura("Desktop PC", 800.0) is None
+
+def test_pwd_sor_bdt_concrete_and_consistency():
+    """
+    Solves Problems 1 & 3:
+    Bangladesh PWD concrete items in BDT must match PWD SoR 2022 in BDT (~৳7,000-৳12,000/cum),
+    consistently across similar items, without USD conversion errors or wild web outliers.
+    """
+    bm1 = MarketVerifierTool.query_benchmark(
+        item_name="Mass concrete (1:2:4) in foundation with brick chips and sand F.M. 1.2",
+        quoted_unit_price=7319.0,
+        unit="cum",
+        currency="BDT",
+    )
+    bm2 = MarketVerifierTool.query_benchmark(
+        item_name="Mass concrete (1:2:4) in floor with brick chips and sand F.M. 1.2",
+        quoted_unit_price=7722.0,
+        unit="cum",
+        currency="BDT",
+    )
+    assert "PWD SoR 2022" in bm1.price_source
+    assert "PWD SoR 2022" in bm2.price_source
+    assert 5000.0 <= bm1.fair_market_unit_price <= 15000.0
+    assert 5000.0 <= bm2.fair_market_unit_price <= 15000.0
+
+def test_boq_rows_strips_rate_in_words_column_bleed_but_keeps_specs():
+    """
+    Solves Problem 2:
+    Strips leaked Rate-in-Words fragments like '(Three hundred Fifty...' and '(Six Thousand Three'
+    while preserving real specs like '(wooden)' and '(F.M. 1.2)'.
+    """
+    boq_rows = [
+        {
+            "sl": "2",
+            "description": "Earth filling (Three hundred Fifty by the Engineer.",
+            "unit_raw": "cum",
+            "qty": 10.0,
+            "rate_bdt": 350.0,
+            "amount_bdt": 3500.0,
+        },
+        {
+            "sl": "3",
+            "description": "Sand filling with sand of F.M. 1.2 (Six Thousand Three",
+            "unit_raw": "cum",
+            "qty": 5.0,
+            "rate_bdt": 6300.0,
+            "amount_bdt": 31500.0,
+        },
+        {
+            "sl": "9",
+            "description": "Centering and shuttering (wooden) for RCC beam",
+            "unit_raw": "sqm",
+            "qty": 20.0,
+            "rate_bdt": 412.0,
+            "amount_bdt": 8240.0,
+        },
+    ]
+    items = ProcurementParserTool.parse_from_boq_rows(boq_rows, currency="BDT")
+    assert len(items) == 3
+    assert items[0].name == "Earth filling"
+    assert items[1].name == "Sand filling with sand of F.M. 1.2"
+    assert "(wooden)" in items[2].name
+    assert items[0].currency == "BDT"
+
+def test_no_benchmark_honest_unverified_instead_of_fake_85_percent(monkeypatch):
+    """
+    Solves Problem 3:
+    When neither SoR, live web search, nor catalog matches, never invent quoted * 0.85.
+    Return NO_BENCHMARK and classify as UNVERIFIED with 0 false variance.
+    """
+    from core.tools.anomaly_engine import AnomalyEngineTool
+    from core.llm_client import LLMClient
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda *a, **kw: ["Xyzzy Custom Nonexistent Widget 9999"]))
+    monkeypatch.setattr(MarketVerifierTool, "_match_pwd_sor", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+
+    bm = MarketVerifierTool.query_benchmark(
+        item_name="Xyzzy Custom Nonexistent Widget 9999",
+        quoted_unit_price=5000.0,
+        currency="BDT",
+    )
+    assert bm.fair_market_unit_price == 0.0
+    assert bm.price_source.startswith("NO_BENCHMARK")
+
+    item = ProcurementLineItem(
+        item_id="UNK-1",
+        name="Xyzzy Custom Nonexistent Widget 9999",
+        quantity=2,
+        quoted_unit_price=5000.0,
+        quoted_total_price=10000.0,
+        currency="BDT",
+    )
+    finding = AnomalyEngineTool.evaluate_item(item, bm, consensus_price=4250.0)
+    assert finding.risk_level == "UNVERIFIED"
+    assert finding.variance_total == 0.0
+    assert finding.gouging_percentage == 0.0
+
+def test_upper_sanity_cap_blocks_project_total_hallucination():
+    """
+    Bug 1 fix:
+    MS Grill quoted at ৳16,500 (~$132 USD) must reject a $110,000 full-building price,
+    and Chief Auditor parser must clamp hallucinated consensus prices to [0.9*floor, 1.5*floor].
+    """
+    assert MarketVerifierTool._is_price_sane(110000.0, "Window MS Grill", 132.0) is False
+    assert MarketVerifierTool._is_price_sane(140.0, "Window MS Grill", 132.0) is True
+
+    c_price, _, _ = MultiAgentPriceCouncil._parse_auditor_decision(
+        '{"consensus_price": 17153125.0, "verdict": "APPROVED", "ruling_text": "bad"}',
+        floor_price=16000.0,
+        quoted_price=16500.0,
+    )
+    assert 14400.0 <= c_price <= 24000.0
+
+def test_dossier_bdt_currency_and_unverified_exclusion():
+    """
+    Bug 3 fix:
+    BDT findings must produce currency='BDT' and '৳' in Dossier summary and Markdown.
+    """
+    from core.tools.anomaly_engine import AnomalyEngineTool
+    from core.tools.dossier_generator import DossierGeneratorTool
+
+    item1 = ProcurementLineItem(
+        item_id="SL-3",
+        name="Sand filling",
+        quantity=10.0,
+        quoted_unit_price=4850.0,
+        quoted_total_price=48500.0,
+        unit="cum",
+        currency="BDT",
+    )
+    bm1 = MarketBenchmark(item_name="Sand filling", fair_market_unit_price=1200.0, price_source="PWD SoR 2022")
+    f1 = AnomalyEngineTool.evaluate_item(item1, bm1, consensus_price=1500.0)
+
+    dossier = DossierGeneratorTool.compile_dossier(
+        tender_id="TND-PW1",
+        title="PW-1 Tender",
+        procuring_entity="PWD",
+        findings=[f1],
+    )
+    assert dossier.currency == "BDT"
+    assert "৳" in dossier.executive_summary
+    md = DossierGeneratorTool.render_markdown(dossier)
+    assert "৳" in md
+
+def test_usd_tender_auto_detection_skips_pwd_sor(monkeypatch):
+    """
+    USD tender PDFs ($4.80 rebar, $115 concrete) must be detected as USD,
+    MUST NOT be labeled BDT, and MUST NOT match Bangladesh PWD SoR ৳148.
+    """
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+
+    usd_text = (
+        "Municipal Infrastructure Bid Schedule\n"
+        "Item 1: Deformed Steel Rebar Grade 60 - Qty: 1000 kg - Unit Rate: $4.80\n"
+        "Item 2: Ready Mix Concrete 3000 PSI - Qty: 50 cum - Unit Rate: $115.00\n"
+    )
+    assert ProcurementParserTool.detect_currency(usd_text) == "USD"
+
+    bdt_text = (
+        "Public Works Department (PWD) Schedule of Rates\n"
+        "1. Mass concrete (1:2:4) - Rate: ৳7,420.00 BDT\n"
+    )
+    assert ProcurementParserTool.detect_currency(bdt_text) == "BDT"
+
+    # USD rebar ($4.80/kg) should match USD steel rebar benchmark (~$0.95/kg), NOT PWD ৳148!
+    bm_usd = MarketVerifierTool.query_benchmark(
+        item_name="Deformed Steel Rebar Grade 60",
+        quoted_unit_price=4.80,
+        unit="kg",
+        currency="USD",
+    )
+    assert "PWD SoR 2022" not in bm_usd.price_source
+    assert bm_usd.fair_market_unit_price < 4.80
+
+def test_bdt_detection_handles_taka_symbol_and_stripped_glyphs():
+    """
+    Ensures BDT is detected from ৳ (\\u09f3), Tk740, metadata filename/title,
+    or civil BoQ rate scale when pypdf strips the ৳ glyph.
+    """
+    assert ProcurementParserTool.detect_currency("Rate: \u09f3740.00") == "BDT"
+    assert ProcurementParserTool.detect_currency("Unit Rate: Tk740") == "BDT"
+    assert ProcurementParserTool.detect_currency(
+        "Item 2: Brick soling - Rate 740",
+        boq_rows=[{"description": "Brick soling", "unit_raw": "sqm", "rate_bdt": 740.0}],
+        metadata_text="PWD Tender BOQ Test Document 2026.pdf",
+    ) == "BDT"
+    # Even with zero symbols and generic metadata, civil works at BDT scale (>=250) with 0 USD markers -> BDT
+    assert ProcurementParserTool.detect_currency(
+        "Item 6: RCC concrete 12650",
+        boq_rows=[
+            {"description": "Brick soling", "unit_raw": "sqm", "rate_bdt": 740.0},
+            {"description": "RCC concrete", "unit_raw": "cum", "rate_bdt": 12650.0},
+        ],
+    ) == "BDT"
+
+def test_search_priority_obscura_only_skips_serper_when_online(monkeypatch):
+    from config import AuditConfig
+    call_order = []
+
+    def fake_obscura(q, quoted=0.0, unit="", currency="USD", **kwargs):
+        call_order.append(("obscura", unit, currency))
+        return {
+            "fair_price": 8500.0,
+            "currency": currency,
+            "source": "Obscura Deep Browser (startech.com.bd)",
+            "evidence": "https://www.startech.com.bd/example",
+            "confidence": 0.90,
+        }
+
+    def fake_serper(q, quoted=0.0):
+        call_order.append(("serper", "", ""))
+        return {"fair_price": 9000.0, "source": "Serper Mock", "evidence": "https://google.com", "confidence": 0.95}
+
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "obscura_only")
+    monkeypatch.setattr(AuditConfig, "OBSCURA_ENABLED", True)
+    monkeypatch.setattr(MarketVerifierTool, "_is_obscura_online", staticmethod(lambda: True))
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(fake_obscura))
+    monkeypatch.setattr(MarketVerifierTool, "_search_serper", staticmethod(fake_serper))
+
+    res = MarketVerifierTool._search_live_web_price("24-Port Switch", 12000.0, unit="Each", currency="BDT")
+    assert res is not None
+    assert res["fair_price"] == 8500.0
+    assert res["currency"] == "BDT"
+    assert call_order == [("obscura", "Each", "BDT")]
+
+def test_obscura_strict_blocks_fallback_when_offline(monkeypatch):
+    from config import AuditConfig
+    call_order = []
+
+    def fake_serper(q, quoted=0.0):
+        call_order.append("serper")
+        return {"fair_price": 750.0, "source": "Serper Mock", "evidence": "https://google.com", "confidence": 0.95}
+
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "obscura_only")
+    monkeypatch.setattr(AuditConfig, "OBSCURA_ENABLED", True)
+    monkeypatch.setattr(AuditConfig, "OBSCURA_STRICT", True)
+    monkeypatch.setattr(MarketVerifierTool, "_is_obscura_online", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(lambda *a, **kw: call_order.append("obscura") or None))
+    monkeypatch.setattr(MarketVerifierTool, "_search_serper", staticmethod(fake_serper))
+
+    res = MarketVerifierTool._search_live_web_price("Commercial Desktop PC", 1000.0, unit="No.", currency="USD")
+    assert res is None
+    assert call_order == []
+
+def test_query_benchmark_preserves_native_bdt_without_double_fx(monkeypatch):
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_match_pwd_sor", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(
+        MarketVerifierTool,
+        "_search_live_web_price",
+        staticmethod(lambda *a, **kw: {
+            "fair_price": 12000.0,
+            "currency": "BDT",
+            "source": "Obscura Deep Browser (startech.com.bd)",
+            "evidence": "https://www.startech.com.bd/item",
+            "confidence": 0.92,
+        }),
+    )
+
+    bm = MarketVerifierTool.query_benchmark(
+        item_name="24-Port Gigabit Switch",
+        quoted_unit_price=15000.0,
+        unit="Each",
+        currency="BDT",
+    )
+    assert bm.fair_market_unit_price == 12000.0
+    assert "Obscura" in bm.price_source
+
+def test_deterministic_council_and_orchestrator_respect_explicit_currency(monkeypatch):
+    from core.agents.auditor_orchestrator import CivicAuditOrchestrator
+
+    bdt_item = ProcurementLineItem(
+        item_id="1",
+        name="Office Laser Printer",
+        quantity=2,
+        quoted_unit_price=35000.0,
+        quoted_total_price=70000.0,
+        unit="Nos",
+        currency="BDT",
+    )
+    bdt_bm = MarketBenchmark(
+        item_name="Office Laser Printer",
+        fair_market_unit_price=22000.0,
+        price_source="Obscura Deep Browser",
+    )
+    consensus_price, turns, summary = MultiAgentPriceCouncil.deliberate_deterministic(bdt_item, bdt_bm)
+    assert consensus_price > 0
+    assert "৳" in summary
+    assert any("৳" in t.argument for t in turns)
+
+    # Explicit USD override on orchestrator forces USD even on generic BOQ rows
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(
+        MultiAgentPriceCouncil,
+        "deliberate",
+        staticmethod(lambda it, bm: MultiAgentPriceCouncil.deliberate_deterministic(it, bm)),
+    )
+    monkeypatch.setattr(
+        MultiAgentPriceCouncil,
+        "deliberate_batch",
+        staticmethod(lambda pairs: [MultiAgentPriceCouncil.deliberate_deterministic(it, bm) for it, bm in pairs]),
+    )
+
+    orchestrator = CivicAuditOrchestrator()
+    dossier = orchestrator.audit_tender(
+        tender_id="TND-MODE-USD",
+        title="Explicit Currency Mode Test",
+        procuring_entity="Test Entity",
+        tender_source_data={
+            "currency": "USD",
+            "boq_rows": [
+                {
+                    "sl": "1",
+                    "description": "Commercial Desktop PC Core i5 13th Gen",
+                    "unit_raw": "Each",
+                    "qty": 5.0,
+                    "rate_bdt": 1800.0,
+                    "amount_bdt": 9000.0,
+                }
+            ],
+        },
+    )
+    assert dossier.currency == "USD"
+    assert dossier.findings[0].currency == "USD"
+    assert "$" in dossier.executive_summary
+
+def test_csv_unit_column_detected_separately_from_quantity():
+    csv_content = (
+        "Item ID,Description,Unit,Qty,Unit Rate,Total Amount\n"
+        "SL-9,CMU 150mm Masonry Wall,Sqm,50,$32.00,$1600.00\n"
+        "SL-12,Aluminum Sliding Window,Sqm,24.5,$165.00,$4042.50\n"
+    )
+    items = ProcurementParserTool.parse_from_csv(csv_content)
+    assert len(items) == 2
+    assert items[0].unit == "Sqm"
+    assert items[0].quantity == 50.0
+    assert items[0].quoted_unit_price == 32.0
+    assert items[1].unit == "Sqm"
+    assert items[1].quantity == 24.5
+
+def test_subtotal_part_total_note_and_year_rows_filtered_out():
+    boq_rows = [
+        {"sl": "1", "description": "CMU Masonry Wall", "unit_raw": "Sqm", "qty": 10.0, "rate_bdt": 32.0, "amount_bdt": 320.0},
+        {"sl": "", "description": "(Part-A) Total Tk. 320.00", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 320.0},
+        {"sl": "", "description": "N.B: All rates inclusive of VAT and AIT", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 100.0},
+        {"sl": "", "description": "2026", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 2026.0},
+        {"sl": "", "description": "Sub-Total Carried Forward", "unit_raw": "", "qty": None, "rate_bdt": None, "amount_bdt": 5000.0},
+    ]
+    items = ProcurementParserTool.parse_from_boq_rows(boq_rows, currency="USD")
+    assert len(items) == 1
+    assert items[0].name == "CMU Masonry Wall"
+
+def test_unit_and_bundle_queries_and_cat6_305m_box_benchmark(monkeypatch):
+    from core.llm_client import LLMClient
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    queries = MarketVerifierTool.get_optimized_queries(
+        "CMU Masonry Block Wall 150mm",
+        specification="Hollow concrete block wall",
+        unit="Sqm",
+    )
+    assert any("per Sqm" in q for q in queries)
+
+    bundle_queries = MarketVerifierTool.get_optimized_queries(
+        "Desktop Workstation Bundle (Core i7 13th Gen, 16GB RAM, 24-inch Monitor, Windows 11 Pro)",
+        unit="Each",
+    )
+    assert any("monitor" in q.lower() for q in bundle_queries)
+
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda name, *a, **kw: [name]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+    bm_box = MarketVerifierTool.query_benchmark(
+        item_name="Cat6 UTP Cable Box (305m Roll)",
+        quoted_unit_price=195.0,
+        unit="Box",
+        currency="USD",
+    )
+    assert bm_box.fair_market_unit_price >= 130.0
+    assert "305m" in bm_box.price_source or "Cat6" in bm_box.price_source or "Cabling" in bm_box.price_source
+
+def test_zero_token_domain_skills_routing_and_math_audit():
+    from core.tools.domain_skills import (
+        DOMAIN_CIVIL,
+        DOMAIN_IT,
+        DOMAIN_MEDICAL,
+        classify_domain,
+        normalize_unit,
+        get_domain_skill_brief,
+        check_boq_arithmetic,
+    )
+    from core.tools.anomaly_engine import AnomalyEngineTool
+
+    assert normalize_unit("m2") == "Sqm"
+    assert normalize_unit("sft") == "Sqft"
+    assert normalize_unit("pcs") == "Each"
+
+    assert classify_domain("CMU Block Wall 150mm", unit="sq.m") == DOMAIN_CIVIL
+    assert classify_domain("Core i7 PC + 24-inch Monitor + Windows 11 Pro", unit="pcs") == DOMAIN_IT
+    assert classify_domain("20-Ton Hydraulic Crawler Excavator", unit="Each") == DOMAIN_MEDICAL
+
+    civil_brief = get_domain_skill_brief(DOMAIN_CIVIL, unit="Sqm", currency="BDT")
+    assert "10.764" in civil_brief
+    assert "PPA 2006" in civil_brief
+    assert "305m Cat6" not in civil_brief
+
+    it_brief = get_domain_skill_brief(DOMAIN_IT, unit="Box", currency="USD")
+    assert "305m Cat6" in it_brief
+    assert "10.764" not in it_brief
+
+    ok, note = check_boq_arithmetic(500.0, 10.0, 8000.0)
+    assert ok is False
+    assert "BOQ Arithmetic Mismatch" in (note or "")
+
+    bad_math_item = ProcurementLineItem(
+        item_id="M-1",
+        name="Commercial Desktop PC",
+        quantity=10.0,
+        quoted_unit_price=800.0,
+        quoted_total_price=12000.0,
+        unit="pcs",
+        currency="USD",
+    )
+    bm = MarketBenchmark(item_name="Commercial Desktop PC", fair_market_unit_price=750.0, price_source="Catalog")
+    finding = AnomalyEngineTool.evaluate_item(bad_math_item, bm, consensus_price=820.0)
+    assert finding.unit == "Each"
+    assert "BOQ Arithmetic Mismatch" in finding.audit_notes

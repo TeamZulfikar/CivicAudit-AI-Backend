@@ -1,6 +1,7 @@
 from typing import List, Optional
 from config import AuditConfig
 from core.models import ProcurementLineItem, MarketBenchmark, AnomalyFinding, AgentDebateTurn
+from core.tools.domain_skills import check_boq_arithmetic, normalize_unit
 
 class AnomalyEngineTool:
     """
@@ -18,6 +19,30 @@ class AnomalyEngineTool:
         debate_transcript: Optional[List[AgentDebateTurn]] = None
     ) -> AnomalyFinding:
         quoted_unit = item.quoted_unit_price
+        norm_unit = normalize_unit(getattr(item, "unit", ""))
+        math_ok, math_note = check_boq_arithmetic(quoted_unit, item.quantity, item.quoted_total_price)
+        math_suffix = f" [{math_note}]" if (not math_ok and math_note) else ""
+
+        if (benchmark.price_source or "").startswith("NO_BENCHMARK") or benchmark.fair_market_unit_price <= 0:
+            return AnomalyFinding(
+                item_id=item.item_id,
+                item_name=item.name,
+                quantity=item.quantity,
+                quoted_unit_price=quoted_unit,
+                quoted_total_price=item.quoted_total_price,
+                fair_market_unit_price=0.0,
+                fair_market_total_price=0.0,
+                variance_unit=0.0,
+                variance_total=0.0,
+                gouging_percentage=0.0,
+                risk_level="UNVERIFIED",
+                audit_notes="Unverified: No authoritative PWD SoR or live market benchmark found for this item." + math_suffix,
+                evidence_source=benchmark.price_source,
+                unit=norm_unit,
+                currency=getattr(item, "currency", "USD"),
+                debate_transcript=debate_transcript or []
+            )
+
         # Use consensus price if deliberated by the Multi-Agent Council
         fair_unit = consensus_price if consensus_price is not None else benchmark.fair_market_unit_price
         
@@ -56,8 +81,10 @@ class AnomalyEngineTool:
             variance_total=max(0.0, variance_total),
             gouging_percentage=gouging_pct,
             risk_level=risk_level,
-            audit_notes=audit_notes,
+            audit_notes=audit_notes + math_suffix,
             evidence_source=f"{benchmark.price_source} [Multi-Agent Consensus]",
+            unit=norm_unit,
+            currency=getattr(item, "currency", "USD"),
             debate_transcript=debate_transcript or []
         )
 

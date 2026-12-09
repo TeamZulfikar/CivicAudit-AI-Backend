@@ -7,14 +7,17 @@ class ProcurementLineItem(BaseModel):
     name: str
     specification: str = "Standard specification"
     category: str = "General Goods"
-    quantity: int = 1
+    quantity: float = 1.0
     quoted_unit_price: float = 0.0
     quoted_total_price: float = 0.0
+    unit: str = ""
+    currency: str = "USD"
 
     @field_validator('quantity', mode='before')
     @classmethod
     def validate_quantity(cls, v):
-        return safe_int(v, default=1)
+        val = safe_float(v, default=1.0)
+        return val if val > 0 else 1.0
 
     @field_validator('quoted_unit_price', 'quoted_total_price', mode='before')
     @classmethod
@@ -43,7 +46,7 @@ class AgentDebateTurn(BaseModel):
 class AnomalyFinding(BaseModel):
     item_id: str
     item_name: str
-    quantity: int = 1
+    quantity: float = 1.0
     quoted_unit_price: float = 0.0
     quoted_total_price: float = 0.0
     fair_market_unit_price: float = 0.0
@@ -54,12 +57,15 @@ class AnomalyFinding(BaseModel):
     risk_level: str  # "NORMAL", "SUSPICIOUS_WARNING", "CRITICAL_RED_FLAG"
     audit_notes: str
     evidence_source: str
+    unit: str = ""
+    currency: str = "USD"
     debate_transcript: List[AgentDebateTurn] = Field(default_factory=list)
 
     @field_validator('quantity', mode='before')
     @classmethod
     def val_finding_quantity(cls, v):
-        return safe_int(v, default=1)
+        val = safe_float(v, default=1.0)
+        return val if val > 0 else 1.0
 
     @field_validator(
         'quoted_unit_price', 'quoted_total_price',
@@ -76,6 +82,7 @@ class AuditDossier(BaseModel):
     title: str
     procuring_entity: str
     submission_date: str
+    currency: str = "USD"
     total_quoted_budget: float = 0.0
     fair_market_estimated_budget: float = 0.0
     potential_taxpayer_loss: float = 0.0
