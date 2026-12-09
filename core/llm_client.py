@@ -548,18 +548,21 @@ class LLMClient:
         specification: str = "",
         unit: str = "",
         currency: str = "USD",
+        domain_skill: str = "",
     ) -> Optional[Dict[str, Any]]:
         if not cls.is_available():
             return None
 
         unit_label = unit or "single unit"
+        skill_block = domain_skill.strip() if domain_skill else (
+            f"1. Unit Lock: Price must be strictly per 1 '{unit_label}' (1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft).\n"
+            "2. Bundle Rule: Evaluate complete bundles/boxes (e.g. PC+Monitor+OS, 305m Box), not partial accessories."
+        )
         system_instruction = (
             "You are a forensic procurement catalog resolution engine. Given a line item from a government tender, "
             "identify its standard commercial product category, precise commercial search term, "
             "and estimated fair wholesale price strictly in USD for ONE requested unit of measure.\n"
-            "STRICT RULES:\n"
-            f"1. Unit Lock: Price must be strictly per 1 '{unit_label}' (e.g., 1 Sqm != 1 Sqft; 1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft). NEVER return a whole building, full wall, or entire window set price if the unit is Sqm or Cum.\n"
-            "2. Bundle & Bulk Packaging Rule: If the item itself is a bundle (e.g. 'Core i7 PC + 24-inch Monitor + Windows 11 Pro') or bulk box/roll (e.g. '305m Cat6 Box'), estimate the combined price of the ENTIRE specified bundle/box, NOT a standalone monitor or short cable.\n"
+            f"Active Domain Skill:\n{skill_block}\n"
             "Return strictly a JSON object with keys: "
             "'normalized_category' (str), 'search_term' (str), 'estimated_fair_price_usd' (float, per 1 unit)."
         )
@@ -651,6 +654,7 @@ class LLMClient:
         quoted_unit_price: float = 0.0,
         unit: str = "",
         currency: str = "USD",
+        domain_skill: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
         AI Forensic Browser Page & Search Evaluator:
@@ -664,17 +668,17 @@ class LLMClient:
         target_cur = (currency or "USD").upper()
         cur_sym = "৳" if target_cur == "BDT" else "$"
         unit_label = unit or "single unit"
+        domain_rule = domain_skill.strip() if domain_skill else (
+            f"Match strictly 1 '{unit_label}' (1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft) and preserve full bundle/box scope."
+        )
 
         system_instruction = (
             "You are a forensic commercial procurement price auditor reading live web browser pages.\n"
             f"Target Currency: {target_cur} ({cur_sym}) | Target Unit: 1 {unit_label}.\n"
-            "Extract the genuine COMMERCIAL / WHOLESALE SINGLE-UNIT purchase price from the inspected web pages.\n"
-            "Strict Forensic Rules:\n"
-            f"1. Unit & Metric/Imperial Conversion Rule: Match ONLY 1 '{unit_label}'. Evaluate strictly per 1 {unit_label} (e.g. per 1 Square Meter or 1 Cubic Meter), NOT per Square Foot or whole assembly. If a page quotes per Sqft and target is Sqm, multiply by 10.764; if per Cft and target is Cum, multiply by 35.315.\n"
-            "2. Bundle & Bulk Packaging Rule: If the tender item itself is a bundle (e.g., Core i7 PC + 24\" Monitor + Windows 11 Pro) or a bulk spool/box (e.g., 305m Cat6 Box / 1 Roll / 1 Drum), extract the combined market price of the ENTIRE bundle/box, NOT a single monitor or short patch cable.\n"
-            "3. Multi-Pack Rule: ONLY when the tender requests 1 loose piece/item (NOT a Box/Roll/Lot) and the web listing quotes a multi-pack (e.g. 'Box of 25 patches for $50.99'), divide by pack count to get 1 piece.\n"
-            "4. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
-            f"5. Currency Rule: Prefer prices already listed in {target_cur}. Report which currency the price was printed in ('BDT' or 'USD') under 'extracted_currency'.\n"
+            f"Active Domain Skill: {domain_rule}\n"
+            "Core Extraction Rules:\n"
+            "1. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
+            f"2. Prefer prices already listed in {target_cur} and report 'extracted_currency' ('BDT' or 'USD').\n"
             "Return STRICTLY JSON with keys:\n"
             "- 'extracted_price': float (numeric price for 1 unit in 'extracted_currency', or null if no trustworthy match)\n"
             "- 'extracted_currency': str ('BDT' or 'USD')\n"

@@ -8,6 +8,7 @@ from core.models import MarketBenchmark
 from core.llm_client import LLMClient
 from core.tools.type_utils import safe_float
 from config import AuditConfig
+from core.tools.domain_skills import classify_domain, get_domain_skill_brief, normalize_unit
 
 logger = logging.getLogger("CivicAudit.MarketVerifier")
 
@@ -779,6 +780,7 @@ class MarketVerifierTool:
         quoted_price: float = 0.0,
         unit: str = "",
         currency: str = "USD",
+        domain_skill: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
         Obscura Rust Headless Deep Browser Agent (CDP):
@@ -896,6 +898,7 @@ class MarketVerifierTool:
                             quoted_unit_price=quoted_in_cur,
                             unit=unit,
                             currency=target_cur,
+                            domain_skill=domain_skill,
                         )
                         if ai_extract:
                             raw_fair = float(ai_extract["fair_price"])
@@ -948,6 +951,7 @@ class MarketVerifierTool:
         quoted_price: float = 0.0,
         unit: str = "",
         currency: str = "USD",
+        domain_skill: str = "",
     ) -> Optional[Dict[str, Any]]:
         if not query:
             return None
@@ -962,7 +966,7 @@ class MarketVerifierTool:
         obscura_up = cls._is_obscura_online()
 
         def call_obscura(q_str: str, qp: float):
-            return cls._search_obscura(q_str, qp, unit=unit, currency=currency)
+            return cls._search_obscura(q_str, qp, unit=unit, currency=currency, domain_skill=domain_skill)
 
         if priority == "obscura_only":
             if obscura_up:
@@ -1039,11 +1043,15 @@ class MarketVerifierTool:
         4. Engage LLM Semantic Category Resolution only as targeted fallback.
         5. Honest NO_BENCHMARK if unresolved (never invents quoted * 0.85).
         """
+        unit = normalize_unit(unit)
         cur = (currency or "USD").strip().upper()
         is_bdt = cur in ("BDT", "TK", "TAKA", "৳")
         fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
         active_zone = zone or getattr(AuditConfig, "DEFAULT_ZONE", "dhaka")
         quoted_usd = (quoted_unit_price / fx) if (is_bdt and quoted_unit_price > 0) else quoted_unit_price
+        item_domain = classify_domain(item_name, specification, unit)
+        target_cur = "BDT" if is_bdt else "USD"
+        skill_brief = get_domain_skill_brief(item_domain, unit=unit, currency=target_cur)
 
         # 0. PWD Schedule of Rates 2022 (Authoritative ONLY for BDT / Bangladesh PWD tenders)
         if is_bdt:
@@ -1060,7 +1068,6 @@ class MarketVerifierTool:
                     historical_benchmark_range=sor_match.get("evidence", "PWD SoR 2022")[:180],
                 )
 
-        target_cur = "BDT" if is_bdt else "USD"
         search_queries = cls.get_optimized_queries(item_name, specification, unit=unit)
         primary_query = search_queries[0] if search_queries else item_name
 
@@ -1070,6 +1077,7 @@ class MarketVerifierTool:
             quoted_unit_price if is_bdt else quoted_usd,
             unit=unit,
             currency=target_cur,
+            domain_skill=skill_brief,
         )
         if live_result:
             res_cur = (live_result.get("currency") or "USD").upper()
@@ -1132,7 +1140,7 @@ class MarketVerifierTool:
         # 3. Targeted AI Semantic Resolution (Only invoked when Web Search + Catalog fail)
         if LLMClient.is_available():
             semantic_meta = LLMClient.resolve_semantic_category(
-                primary_query, specification, unit=unit, currency=target_cur
+                primary_query, specification, unit=unit, currency=target_cur, domain_skill=skill_brief
             )
             if semantic_meta and isinstance(semantic_meta, dict):
                 search_term = str(semantic_meta.get("search_term") or primary_query).strip()
@@ -1142,6 +1150,7 @@ class MarketVerifierTool:
                         quoted_unit_price if is_bdt else quoted_usd,
                         unit=unit,
                         currency=target_cur,
+                        domain_skill=skill_brief,
                     )
                 if live_result:
                     res_cur = (live_result.get("currency") or "USD").upper()

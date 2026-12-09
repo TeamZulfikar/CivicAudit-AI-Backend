@@ -11,6 +11,7 @@ from core.prompts.system_prompts import (
     CHIEF_AUDITOR_PROMPT
 )
 from config import AuditConfig
+from core.tools.domain_skills import classify_domain, get_domain_skill_brief, get_batch_skill_preamble, normalize_unit
 
 logger = logging.getLogger("CivicAudit.Council")
 
@@ -104,32 +105,41 @@ class MultiAgentPriceCouncil:
         Falls back to deliberate_deterministic on any individual parsing failure.
         """
         items_payload = []
+        active_domains = []
+        batch_cur = "USD"
         for idx, (it, bm) in enumerate(batch):
             quoted = max(0.0, float(it.quoted_unit_price))
             floor = max(0.01, float(bm.fair_market_unit_price))
             markup = round(((quoted - floor) / floor * 100), 1) if floor > 0 else 0.0
             item_key = str(it.item_id or f"ITEM-{idx+1:03d}").strip()
+            u_norm = normalize_unit(getattr(it, "unit", "")) or "unit"
+            cur_i = (getattr(it, "currency", "USD") or "USD").upper()
+            if cur_i == "BDT":
+                batch_cur = "BDT"
+            dom = classify_domain(it.name, it.specification, u_norm)
+            active_domains.append(dom)
             items_payload.append({
                 "item_id": item_key,
+                "domain": dom,
                 "name": it.name,
                 "specification": it.specification,
                 "quantity": it.quantity,
-                "unit": getattr(it, "unit", "") or "unit",
-                "currency": getattr(it, "currency", "USD") or "USD",
+                "unit": u_norm,
+                "currency": cur_i,
                 "quoted_unit_rate": quoted,
                 "wholesale_floor_rate": floor,
                 "markup_percentage": markup,
                 "benchmark_source": bm.price_source
             })
 
+        batch_skill_block = get_batch_skill_preamble(active_domains, currency=batch_cur)
         system_instruction = (
             "You are the Supreme Forensic Procurement Tribunal comprising 3 adversarial personas:\n"
             "1. Agent Scout (Market Data Investigator): Challenges unjustified price gouging over wholesale trading floor.\n"
-            "2. Agent Advocate (Procurement Economist): Defends legitimate statutory overheads (15% VAT, 7.5% AIT, freight, warranty ~25% cushion).\n"
+            "2. Agent Advocate (Procurement Economist): Defends legitimate statutory overheads (VAT, AIT, freight, warranty ~25% cushion).\n"
             "3. Chief Auditor (Judicial Arbiter): Issues legally binding statutory consensus ceiling UNIT price.\n\n"
-            "CRITICAL RULES:\n"
-            "1. Evaluate strictly the UNIT RATE per 1 unit as specified in 'unit' (e.g., 1 Sqm, 1 Cum, 1 Each — NEVER Sqft/Cft mix-up, total quantity, or whole-building cost).\n"
-            "2. Bundle / Bulk Rule: If an item is a multi-component bundle (e.g., PC + Monitor + OS) or bulk roll/box (e.g., 305m Cat6 Box), evaluate the combined market price of the ENTIRE bundle/box, not a single accessory.\n"
+            "ACTIVE DOMAIN SKILLS (Match each item's 'domain' strictly to 1 unit in its 'unit' field):\n"
+            f"{batch_skill_block}\n"
             "Evaluate each procurement line item in the provided JSON batch.\n"
             "For each item, formulate:\n"
             "- 'item_id': str (must match input item_id exactly)\n"
@@ -221,14 +231,16 @@ class MultiAgentPriceCouncil:
         try:
             cur_code = getattr(item, "currency", "USD") or "USD"
             cur_sym = "৳" if cur_code.upper() == "BDT" else "$"
-            unit_label = getattr(item, "unit", "") or "unit"
+            unit_label = normalize_unit(getattr(item, "unit", "")) or "unit"
+            item_domain = classify_domain(item.name, item.specification, unit_label)
+            domain_skill = get_domain_skill_brief(item_domain, unit=unit_label, currency=cur_code)
             # =================================================================
             # TURN 1: AGENT SCOUT (DATA INVESTIGATOR 🕵️‍♂️)
             # =================================================================
             scout_user_prompt = (
                 f"Line Item: '{item.name}' (Specification: {item.specification})\n"
+                f"{domain_skill}\n"
                 f"Unit of Measure: 1 {unit_label} (Qty: {item.quantity} {unit_label}) | Currency: {cur_code}\n"
-                f"CRITICAL: Evaluate ONLY the unit rate per 1 {unit_label}, NOT total quantity or whole building.\n"
                 f"Quoted Unit Price: {cur_sym}{quoted:,.2f} per {unit_label}\n"
                 f"Verified Wholesale Trading Floor: {cur_sym}{floor_price:,.2f} per {unit_label} ({raw_benchmark.price_source})\n"
                 f"Vendor Markup over Floor: {scout_markup:+.1f}%\n\n"
@@ -267,8 +279,9 @@ class MultiAgentPriceCouncil:
             # =================================================================
             auditor_user_prompt = (
                 f"Tender Line Item: '{item.name}' (Unit: 1 {unit_label}, Qty: {item.quantity}, Currency: {cur_code})\n"
+                f"{domain_skill}\n"
                 f"Quoted Unit Price: {cur_sym}{quoted:,.2f} per {unit_label} | Wholesale Floor: {cur_sym}{floor_price:,.2f} per {unit_label}\n"
-                f"CRITICAL: Issue consensus_price per 1 {unit_label} in {cur_code} (between {cur_sym}{floor_price * 0.9:,.2f} and {cur_sym}{floor_price * 1.5:,.2f}).\n\n"
+                f"Consensus Bounds: {cur_sym}{floor_price * 0.9:,.2f} to {cur_sym}{floor_price * 1.5:,.2f} per 1 {unit_label}.\n\n"
                 f"[TRIBUNAL RECORD - ARGUMENT 1]\nAgent Scout (Intel): \"{scout_msg.strip()}\"\n\n"
                 f"[TRIBUNAL RECORD - ARGUMENT 2]\nAgent Advocate (Vendor): \"{advocate_msg.strip()}\"\n\n"
                 f"Issue your binding judicial consensus price and official tribunal verdict in the required JSON format."

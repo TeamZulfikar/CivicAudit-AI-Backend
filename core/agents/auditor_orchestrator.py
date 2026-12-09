@@ -7,6 +7,7 @@ from core.tools.market_verifier import MarketVerifierTool
 from core.tools.anomaly_engine import AnomalyEngineTool
 from core.tools.dossier_generator import DossierGeneratorTool
 from core.agents.consensus_council import MultiAgentPriceCouncil
+from core.tools.domain_skills import classify_domain, normalize_unit, check_boq_arithmetic
 from config import AuditConfig
 
 logger = logging.getLogger("CivicAudit.Orchestrator")
@@ -122,15 +123,28 @@ class CivicAuditOrchestrator:
                     item.currency = "BDT"
 
         total_items = max(1, len(line_items))
+        domain_counts: Dict[str, int] = {}
+        math_warnings = 0
+        for item in line_items:
+            if getattr(item, "unit", ""):
+                item.unit = normalize_unit(item.unit)
+            dom = classify_domain(item.name, item.specification, getattr(item, "unit", ""))
+            domain_counts[dom] = domain_counts.get(dom, 0) + 1
+            math_ok, _ = check_boq_arithmetic(item.quoted_unit_price, item.quantity, item.quoted_total_price)
+            if not math_ok:
+                math_warnings += 1
+
+        dom_summary = ", ".join(f"{k}:{v}" for k, v in domain_counts.items()) or "none"
+        math_status = f"⚠️ {math_warnings} Qty×Rate mismatch(es)" if math_warnings else "OK (0 mismatches)"
         self.log(
             "STAGE_1",
-            f"Successfully extracted {len(line_items)} procurement line items.",
+            f"Successfully extracted {len(line_items)} line items [Skills: {dom_summary} | BOQ Math Check: {math_status}].",
             line_items,
             progress={
                 "percentage": 15,
                 "stage": 1,
                 "stage_name": "Document Decomposition",
-                "step": f"Parsed {len(line_items)} line items ready for tribunal cross-examination",
+                "step": f"Parsed {len(line_items)} items (BOQ Math: {math_status})",
                 "total_items": len(line_items)
             }
         )

@@ -567,3 +567,50 @@ def test_unit_and_bundle_queries_and_cat6_305m_box_benchmark(monkeypatch):
     )
     assert bm_box.fair_market_unit_price >= 130.0
     assert "305m" in bm_box.price_source or "Cat6" in bm_box.price_source or "Cabling" in bm_box.price_source
+
+def test_zero_token_domain_skills_routing_and_math_audit():
+    from core.tools.domain_skills import (
+        DOMAIN_CIVIL,
+        DOMAIN_IT,
+        DOMAIN_MEDICAL,
+        classify_domain,
+        normalize_unit,
+        get_domain_skill_brief,
+        check_boq_arithmetic,
+    )
+    from core.tools.anomaly_engine import AnomalyEngineTool
+
+    assert normalize_unit("m2") == "Sqm"
+    assert normalize_unit("sft") == "Sqft"
+    assert normalize_unit("pcs") == "Each"
+
+    assert classify_domain("CMU Block Wall 150mm", unit="sq.m") == DOMAIN_CIVIL
+    assert classify_domain("Core i7 PC + 24-inch Monitor + Windows 11 Pro", unit="pcs") == DOMAIN_IT
+    assert classify_domain("20-Ton Hydraulic Crawler Excavator", unit="Each") == DOMAIN_MEDICAL
+
+    civil_brief = get_domain_skill_brief(DOMAIN_CIVIL, unit="Sqm", currency="BDT")
+    assert "10.764" in civil_brief
+    assert "PPA 2006" in civil_brief
+    assert "305m Cat6" not in civil_brief
+
+    it_brief = get_domain_skill_brief(DOMAIN_IT, unit="Box", currency="USD")
+    assert "305m Cat6" in it_brief
+    assert "10.764" not in it_brief
+
+    ok, note = check_boq_arithmetic(500.0, 10.0, 8000.0)
+    assert ok is False
+    assert "BOQ Arithmetic Mismatch" in (note or "")
+
+    bad_math_item = ProcurementLineItem(
+        item_id="M-1",
+        name="Commercial Desktop PC",
+        quantity=10.0,
+        quoted_unit_price=800.0,
+        quoted_total_price=12000.0,
+        unit="pcs",
+        currency="USD",
+    )
+    bm = MarketBenchmark(item_name="Commercial Desktop PC", fair_market_unit_price=750.0, price_source="Catalog")
+    finding = AnomalyEngineTool.evaluate_item(bad_math_item, bm, consensus_price=820.0)
+    assert finding.unit == "Each"
+    assert "BOQ Arithmetic Mismatch" in finding.audit_notes
