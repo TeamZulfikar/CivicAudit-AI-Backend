@@ -56,10 +56,18 @@ class DossierGeneratorTool:
             "Refer procurement dossier to Municipal Anti-Corruption Oversight Bureau."
         ]
 
+        unverified_count = sum(1 for f in findings if f.risk_level == "UNVERIFIED")
+        verified_count = len(findings) - unverified_count
+        critical_count = sum(1 for f in findings if f.risk_level == "CRITICAL_RED_FLAG")
+        unverified_note = (
+            f" {unverified_count} item(s) had no authoritative market benchmark (NO_BENCHMARK -> UNVERIFIED) and were excluded from gouging variance."
+            if unverified_count > 0
+            else ""
+        )
         summary = (
             f"The forensic audit of tender '{title}' (ID: {tender_id}) conducted by CivicAudit AI reveals "
-            f"an overall price inflation index of {overall_gouging:.1f}%. Out of {len(findings)} audited line-items, "
-            f"{sum(1 for f in findings if f.risk_level == 'CRITICAL_RED_FLAG')} items were flagged as CRITICAL PRICE GOUGING. "
+            f"an overall price inflation index of {overall_gouging:.1f}% across {verified_count} benchmark-verified item(s) (of {len(findings)} total). "
+            f"{critical_count} items were flagged as CRITICAL PRICE GOUGING.{unverified_note} "
             f"The total potential loss to public funds is estimated at {curr_sym}{taxpayer_loss:,.2f}."
         )
 
@@ -122,13 +130,24 @@ class DossierGeneratorTool:
 ---
 
 ### 3. Detailed Line-Item Audit & Discrepancy Matrix
-| Item ID | Description | Qty | Quoted Unit | Market Fair | Variance / Loss | Gouging % | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Item ID | Description | Qty | Quoted Unit | Market Fair | Variance / Loss | Gouging % | Evidence Tier & Source | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 """
         for f in dossier.findings:
-            flag_icon = "🔴 CRITICAL" if f.risk_level == "CRITICAL_RED_FLAG" else ("🟡 WARNING" if f.risk_level == "SUSPICIOUS_WARNING" else "🟢 NORMAL")
-            g_sign = "+" if f.gouging_percentage > 0 else ""
-            md += f"| `{f.item_id}` | {f.item_name} | {f.quantity} | {curr}{f.quoted_unit_price:,.2f} | {curr}{f.fair_market_unit_price:,.2f} | {curr}{f.variance_total:,.2f} | **{g_sign}{f.gouging_percentage:.1f}%** | {flag_icon} |\n"
+            tier_label = getattr(f, "evidence_tier", "") or ("UNVERIFIED" if f.risk_level == "UNVERIFIED" else "VERIFIED_MARKET")
+            if f.risk_level == "UNVERIFIED":
+                flag_icon = "⚪ UNVERIFIED"
+                fair_disp = "N/A (No Benchmark)"
+                loss_disp = "N/A"
+                g_disp = "N/A"
+            else:
+                flag_icon = "🔴 CRITICAL" if f.risk_level == "CRITICAL_RED_FLAG" else ("🟡 WARNING" if f.risk_level == "SUSPICIOUS_WARNING" else "🟢 NORMAL")
+                fair_disp = f"{curr}{f.fair_market_unit_price:,.2f}"
+                loss_disp = f"{curr}{f.variance_total:,.2f}"
+                g_sign = "+" if f.gouging_percentage > 0 else ""
+                g_disp = f"**{g_sign}{f.gouging_percentage:.1f}%**"
+            unit_disp = f"{f.quantity} {f.unit}".strip() if getattr(f, "unit", "") else f"{f.quantity}"
+            md += f"| `{f.item_id}` | {f.item_name} | {unit_disp} | {curr}{f.quoted_unit_price:,.2f} | {fair_disp} | {loss_disp} | {g_disp} | `{tier_label}`: {f.evidence_source} | {flag_icon} |\n"
 
         md += f"""
 ---

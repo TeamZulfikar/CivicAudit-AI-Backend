@@ -1,7 +1,7 @@
 import time
 import logging
 from typing import List, Dict, Any, Callable, Optional
-from core.models import ProcurementLineItem, AnomalyFinding, AuditDossier
+from core.models import ProcurementLineItem, AnomalyFinding, AuditDossier, AgentDebateTurn
 from core.tools.procurement_parser import ProcurementParserTool
 from core.tools.market_verifier import MarketVerifierTool
 from core.tools.anomaly_engine import AnomalyEngineTool
@@ -30,6 +30,94 @@ class CivicAuditOrchestrator:
         self.verifier = MarketVerifierTool()
         self.anomaly_engine = AnomalyEngineTool()
         self.dossier_generator = DossierGeneratorTool()
+
+    def _record_finding_and_log(
+        self,
+        idx: int,
+        total_items: int,
+        line_items: List[ProcurementLineItem],
+        item: ProcurementLineItem,
+        raw_benchmark: Any,
+        consensus_price: float,
+        debate_transcript: List[AgentDebateTurn],
+        findings: List[AnomalyFinding],
+    ) -> None:
+        """Evaluates finding, excludes UNVERIFIED from anomaly counts, and emits consistent logs."""
+        finding = self.anomaly_engine.evaluate_item(
+            item=item,
+            benchmark=raw_benchmark,
+            consensus_price=consensus_price,
+            debate_transcript=debate_transcript,
+        )
+        findings.append(finding)
+
+        pct_end = int(18 + (idx / total_items) * 72)
+        anomalies_updated = len(
+            [f for f in findings if f.risk_level in ("CRITICAL_RED_FLAG", "SUSPICIOUS_WARNING")]
+        )
+        cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
+
+        if finding.risk_level == "UNVERIFIED":
+            self.log(
+                "DEBATE",
+                f"⚖️ [Unverified Item '{item.name}']: NO_BENCHMARK -> Classified as UNVERIFIED (excluded from gouging).",
+                debate_transcript,
+                progress={
+                    "percentage": pct_end,
+                    "stage": 2,
+                    "stage_name": "Benchmark Unverified (Excluded)",
+                    "step": f"'{item.name}' marked UNVERIFIED (NO_BENCHMARK)",
+                    "current_item_index": idx,
+                    "total_items": len(line_items),
+                    "current_item_name": item.name,
+                    "consensus_price": 0.0,
+                    "quoted_price": item.quoted_unit_price,
+                    "anomalies_count": anomalies_updated,
+                },
+            )
+            return
+
+        self.log(
+            "DEBATE",
+            f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
+            f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
+            debate_transcript,
+            progress={
+                "percentage": pct_end,
+                "stage": 2,
+                "stage_name": "Tribunal Consensus Established",
+                "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
+                "current_item_index": idx,
+                "total_items": len(line_items),
+                "current_item_name": item.name,
+                "consensus_price": consensus_price,
+                "quoted_price": item.quoted_unit_price,
+                "anomalies_count": anomalies_updated,
+            },
+        )
+
+        if debate_transcript and isinstance(debate_transcript, list):
+            for turn in debate_transcript:
+                logger.info(f"   {turn.avatar} {turn.agent_name}: {turn.argument}")
+
+        if finding.risk_level == "CRITICAL_RED_FLAG":
+            self.log(
+                "ALERT",
+                f"⚠️ CRITICAL GOUGING CONFIRMED on '{item.name}': "
+                f"Quoted {cur_sym}{item.quoted_unit_price:,.2f} vs Consensus {cur_sym}{consensus_price:,.2f} "
+                f"(+{finding.gouging_percentage:.1f}%)",
+                finding,
+                progress={
+                    "percentage": pct_end,
+                    "stage": 2,
+                    "stage_name": "Critical Anomaly Detected",
+                    "step": f"Flagged +{finding.gouging_percentage:.1f}% markup on '{item.name}'",
+                    "current_item_index": idx,
+                    "total_items": len(line_items),
+                    "current_item_name": item.name,
+                    "anomalies_count": anomalies_updated,
+                },
+            )
 
     def check_cancel(self):
         if self.is_cancelled and self.is_cancelled():
@@ -181,7 +269,7 @@ class CivicAuditOrchestrator:
             for idx, item in enumerate(line_items, 1):
                 self.check_cancel()
                 pct_start = int(18 + ((idx - 1) / total_items) * 72)
-                anomalies_so_far = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
+                anomalies_so_far = len([f for f in findings if f.risk_level in ("CRITICAL_RED_FLAG", "SUSPICIOUS_WARNING")])
 
                 cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                 self.log(
@@ -208,61 +296,22 @@ class CivicAuditOrchestrator:
                 )
 
                 self.check_cancel()
-                consensus_price, debate_transcript, summary = MultiAgentPriceCouncil.deliberate(item, raw_benchmark)
+                if (raw_benchmark.price_source or "").startswith("NO_BENCHMARK") or raw_benchmark.fair_market_unit_price <= 0:
+                    consensus_price = 0.0
+                    debate_transcript = [
+                        AgentDebateTurn(
+                            agent_name="Chief Auditor (Arbiter)",
+                            role="Public Integrity Officer",
+                            avatar="⚖️",
+                            argument="NO_BENCHMARK -> UNVERIFIED: No authoritative PWD SoR or live market match found; excluded from gouging metrics pending manual verification.",
+                        )
+                    ]
+                else:
+                    consensus_price, debate_transcript, _ = MultiAgentPriceCouncil.deliberate(item, raw_benchmark)
 
-                finding = self.anomaly_engine.evaluate_item(
-                    item=item,
-                    benchmark=raw_benchmark,
-                    consensus_price=consensus_price,
-                    debate_transcript=debate_transcript
+                self._record_finding_and_log(
+                    idx, total_items, line_items, item, raw_benchmark, consensus_price, debate_transcript, findings
                 )
-                findings.append(finding)
-
-                pct_end = int(18 + (idx / total_items) * 72)
-                anomalies_updated = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
-
-                self.log(
-                    "DEBATE",
-                    f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
-                    f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
-                    debate_transcript,
-                    progress={
-                        "percentage": pct_end,
-                        "stage": 2,
-                        "stage_name": "Tribunal Consensus Established",
-                        "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
-                        "current_item_index": idx,
-                        "total_items": len(line_items),
-                        "current_item_name": item.name,
-                        "consensus_price": consensus_price,
-                        "quoted_price": item.quoted_unit_price,
-                        "anomalies_count": anomalies_updated
-                    }
-                )
-
-                # Output multi-agent debate dialogue into terminal console
-                if debate_transcript and isinstance(debate_transcript, list):
-                    for turn in debate_transcript:
-                        logger.info(f"   {turn.avatar} {turn.agent_name}: {turn.argument}")
-
-                if finding.risk_level == "CRITICAL_RED_FLAG":
-                    self.log(
-                        "ALERT",
-                        f"⚠️ CRITICAL GOUGING CONFIRMED on '{item.name}': "
-                        f"Quoted {cur_sym}{item.quoted_unit_price:,.2f} vs Consensus {cur_sym}{consensus_price:,.2f} "
-                        f"(+{finding.gouging_percentage:.1f}%)",
-                        finding,
-                        progress={
-                            "percentage": pct_end,
-                            "stage": 2,
-                            "stage_name": "Critical Anomaly Detected",
-                            "step": f"Flagged +{finding.gouging_percentage:.1f}% markup on '{item.name}'",
-                            "current_item_index": idx,
-                            "total_items": len(line_items),
-                            "current_item_name": item.name,
-                            "anomalies_count": anomalies_updated
-                        }
-                    )
         else:
             # Micro-Batching & Map-Reduce mode (for large tenders > 50 items or when batching is explicitly configured)
             for batch_start in range(0, len(line_items), batch_size):
@@ -278,7 +327,7 @@ class CivicAuditOrchestrator:
                     self.check_cancel()
                     idx = batch_start + sub_idx + 1
                     pct_start = int(18 + ((idx - 1) / total_items) * 72)
-                    anomalies_so_far = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
+                    anomalies_so_far = len([f for f in findings if f.risk_level in ("CRITICAL_RED_FLAG", "SUSPICIOUS_WARNING")])
 
                     cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
                     self.log(
@@ -305,77 +354,46 @@ class CivicAuditOrchestrator:
                     )
                     batch_benchmarks.append(raw_benchmark)
 
-                # Step B: Convene Micro-Batch Multi-Agent Council (single LLM prompt for entire batch)
+                # Step B: Convene Micro-Batch Multi-Agent Council (skip UNVERIFIED NO_BENCHMARK items)
                 self.check_cancel()
-                logger.info(f"🏛️ [Batch {batch_num}/{total_batches} Tribunal] Deliberating {len(batch_slice)} items in parallel cognitive council session...")
-                batch_tuples = list(zip(batch_slice, batch_benchmarks))
-                batch_deliberations = MultiAgentPriceCouncil.deliberate_batch(batch_tuples)
+                verified_indices = [
+                    i for i, bm in enumerate(batch_benchmarks)
+                    if not (bm.price_source or "").startswith("NO_BENCHMARK") and bm.fair_market_unit_price > 0
+                ]
+                batch_deliberations = [None] * len(batch_slice)
+                if verified_indices:
+                    verified_tuples = [(batch_slice[i], batch_benchmarks[i]) for i in verified_indices]
+                    logger.info(f"🏛️ [Batch {batch_num}/{total_batches} Tribunal] Deliberating {len(verified_tuples)} verified items in parallel cognitive council session...")
+                    verified_results = MultiAgentPriceCouncil.deliberate_batch(verified_tuples)
+                    for i, res in zip(verified_indices, verified_results):
+                        batch_deliberations[i] = res
+
+                for i in range(len(batch_slice)):
+                    if batch_deliberations[i] is None:
+                        unv_turns = [
+                            AgentDebateTurn(
+                                agent_name="Chief Auditor (Arbiter)",
+                                role="Public Integrity Officer",
+                                avatar="⚖️",
+                                argument="NO_BENCHMARK -> UNVERIFIED: Excluded from gouging calculations pending manual verification.",
+                            )
+                        ]
+                        batch_deliberations[i] = (0.0, unv_turns, "NO_BENCHMARK -> UNVERIFIED")
 
                 # Step C: Evaluate Anomaly Findings & Stream Deliberation Logs Per Item
-                for sub_idx, (item, raw_benchmark, (consensus_price, debate_transcript, summary)) in enumerate(
+                for sub_idx, (item, raw_benchmark, (consensus_price, debate_transcript, _)) in enumerate(
                     zip(batch_slice, batch_benchmarks, batch_deliberations)
                 ):
                     idx = batch_start + sub_idx + 1
-                    finding = self.anomaly_engine.evaluate_item(
-                        item=item,
-                        benchmark=raw_benchmark,
-                        consensus_price=consensus_price,
-                        debate_transcript=debate_transcript
+                    self._record_finding_and_log(
+                        idx, total_items, line_items, item, raw_benchmark, consensus_price, debate_transcript, findings
                     )
-                    findings.append(finding)
-
-                    pct_end = int(18 + (idx / total_items) * 72)
-                    anomalies_updated = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
-
-                    cur_sym = "৳" if getattr(item, "currency", "USD") == "BDT" else "$"
-                    self.log(
-                        "DEBATE",
-                        f"🏛️ [Agent Debate on '{item.name}']: Floor {cur_sym}{raw_benchmark.fair_market_unit_price:,.2f} -> "
-                        f"Council Consensus Established at {cur_sym}{consensus_price:,.2f}",
-                        debate_transcript,
-                        progress={
-                            "percentage": pct_end,
-                            "stage": 2,
-                            "stage_name": "Tribunal Consensus Established",
-                            "step": f"Consensus price: {cur_sym}{consensus_price:,.2f} (Quoted: {cur_sym}{item.quoted_unit_price:,.2f})",
-                            "current_item_index": idx,
-                            "total_items": len(line_items),
-                            "current_item_name": item.name,
-                            "consensus_price": consensus_price,
-                            "quoted_price": item.quoted_unit_price,
-                            "anomalies_count": anomalies_updated
-                        }
-                    )
-
-                    # Output multi-agent debate dialogue into terminal console
-                    if debate_transcript and isinstance(debate_transcript, list):
-                        for turn in debate_transcript:
-                            logger.info(f"   {turn.avatar} {turn.agent_name}: {turn.argument}")
-
-                    if finding.risk_level == "CRITICAL_RED_FLAG":
-                        self.log(
-                            "ALERT",
-                            f"⚠️ CRITICAL GOUGING CONFIRMED on '{item.name}': "
-                            f"Quoted ${item.quoted_unit_price:,.2f} vs Consensus ${consensus_price:,.2f} "
-                            f"(+{finding.gouging_percentage:.1f}%)",
-                            finding,
-                            progress={
-                                "percentage": pct_end,
-                                "stage": 2,
-                                "stage_name": "Critical Anomaly Detected",
-                                "step": f"Flagged +{finding.gouging_percentage:.1f}% markup on '{item.name}'",
-                                "current_item_index": idx,
-                                "total_items": len(line_items),
-                                "current_item_name": item.name,
-                                "anomalies_count": anomalies_updated
-                            }
-                        )
 
         time.sleep(0.1)
 
         # STAGE 4: SYNTHESIS & DOSSIER GENERATION
         self.check_cancel()
-        total_anomalies = len([f for f in findings if f.risk_level != "LOW_RISK_COMPLIANT"])
+        total_anomalies = len([f for f in findings if f.risk_level in ("CRITICAL_RED_FLAG", "SUSPICIOUS_WARNING")])
         self.log(
             "STAGE_4",
             "Synthesizing multi-agent council evidence and compiling final Audit Dossier...",

@@ -54,9 +54,11 @@ class AnomalyFinding(BaseModel):
     variance_unit: float = 0.0
     variance_total: float = 0.0
     gouging_percentage: float = 0.0
-    risk_level: str  # "NORMAL", "SUSPICIOUS_WARNING", "CRITICAL_RED_FLAG"
+    risk_level: str  # "NORMAL", "SUSPICIOUS_WARNING", "CRITICAL_RED_FLAG", "UNVERIFIED"
     audit_notes: str
     evidence_source: str
+    evidence_url: str = ""
+    evidence_tier: str = "VERIFIED_MARKET"
     unit: str = ""
     currency: str = "USD"
     debate_transcript: List[AgentDebateTurn] = Field(default_factory=list)

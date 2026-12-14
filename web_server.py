@@ -1,9 +1,10 @@
 import os
+import re
+import hmac
 import json
 import base64
 import queue
 import threading
-import traceback
 import logging
 import asyncio
 from pathlib import Path
@@ -24,26 +25,38 @@ from core.llm_client import LLMClient
 logger = logging.getLogger("CivicAudit.WebServer")
 logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="CivicAudit AI Server")
+app = FastAPI(
+    title="CivicAudit AI Server",
+    description="Autonomous Multi-Agent Public Procurement Forensic Audit API with Live Obscura Browser & Statutory Benchmarks.",
+    version=AuditConfig.VERSION,
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+)
 
-# Enable CORS for decoupled frontend architectures (e.g. Next.js on port 3000)
+# Configure safe non-credentialed CORS (avoids attacker cross-origin credentialed leaks)
 allowed_origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "http://localhost:8000",
     "http://127.0.0.1:8000",
 ]
-env_frontend = os.getenv("FRONTEND_URL", "").strip()
-if env_frontend and env_frontend not in allowed_origins:
-    allowed_origins.append(env_frontend)
+for raw_origin_src in (os.getenv("FRONTEND_URL", ""), os.getenv("ALLOWED_ORIGINS", "")):
+    for origin in raw_origin_src.split(","):
+        clean_origin = origin.strip().rstrip("/")
+        if clean_origin and clean_origin not in allowed_origins:
+            allowed_origins.append(clean_origin)
+
+cors_regex = os.getenv("CORS_ORIGIN_REGEX", "").strip() or None
+has_explicit_public_origin = bool(os.getenv("FRONTEND_URL", "").strip() or os.getenv("ALLOWED_ORIGINS", "").strip() or cors_regex)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|[\w\.-]+)(:\d+)?$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins if has_explicit_public_origin else ["*"],
+    allow_origin_regex=cors_regex if has_explicit_public_origin else None,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Secret"],
 )
 
 class CustomTenderRequest(BaseModel):
@@ -93,41 +106,77 @@ def get_settings():
         "free_models": LLMClient.OPENROUTER_FREE_MODELS
     }
 
+_ALLOWED_PROVIDERS = {
+    "auto", "openrouter", "groq", "deepseek", "gemini",
+    "openai", "anthropic", "mistral", "local", "custom",
+}
+_ALLOWED_COUNCIL_MODES = {"llm", "hybrid", "deterministic"}
+
+
+def _sanitize_env_val(val: str) -> str:
+    """Prevents .env newline/CRLF injection."""
+    return re.sub(r"[\r\n\x00]+", "", str(val or "")).strip()
+
+
+def _verify_admin_secret(request: Request) -> bool:
+    """Enforces X-Admin-Secret when ADMIN_API_SECRET is configured."""
+    configured = (os.getenv("ADMIN_API_SECRET") or "").strip()
+    if not configured:
+        return True
+    provided = (request.headers.get("X-Admin-Secret") or "").strip()
+    return bool(provided) and hmac.compare_digest(provided, configured)
+
+
 @app.post("/api/save_settings")
-def save_settings(data: SettingsPayload):
+def save_settings(data: SettingsPayload, request: Request):
+    if not _verify_admin_secret(request):
+        return JSONResponse(status_code=403, content={"error": "Forbidden: invalid or missing admin secret."})
+
     try:
+        if data.council_mode and data.council_mode.lower().strip() not in _ALLOWED_COUNCIL_MODES:
+            return JSONResponse(status_code=400, content={"error": "Invalid council_mode."})
+        if data.llm_provider and data.llm_provider.lower().strip() not in _ALLOWED_PROVIDERS:
+            return JSONResponse(status_code=400, content={"error": "Invalid llm_provider."})
+
+        allow_disk_write = (
+            os.getenv("ENVIRONMENT", "").lower() != "production"
+            or os.getenv("ALLOW_ENV_PERSISTENCE", "").lower() == "true"
+        )
         env_path = AuditConfig.DATA_DIR.parent / ".env"
         env_lines = []
-        if env_path.exists():
+        if allow_disk_write and env_path.exists():
             with open(env_path, "r", encoding="utf-8") as f:
                 env_lines = f.readlines()
 
         def update_or_add_env(key, val):
             nonlocal env_lines
+            safe_val = _sanitize_env_val(val)
             found = False
             for idx, line in enumerate(env_lines):
                 if line.strip().startswith(f"{key}="):
-                    env_lines[idx] = f"{key}={val}\n"
+                    env_lines[idx] = f"{key}={safe_val}\n"
                     found = True
                     break
             if not found:
-                env_lines.append(f"{key}={val}\n")
+                env_lines.append(f"{key}={safe_val}\n")
 
         if data.council_mode:
-            c_mode = data.council_mode.lower().strip()
+            c_mode = _sanitize_env_val(data.council_mode.lower())
             AuditConfig.COUNCIL_MODE = c_mode
             os.environ["COUNCIL_MODE"] = c_mode
             update_or_add_env("COUNCIL_MODE", c_mode)
 
         if data.llm_provider:
-            AuditConfig.LLM_PROVIDER = data.llm_provider
-            os.environ["LLM_PROVIDER"] = data.llm_provider
-            update_or_add_env("LLM_PROVIDER", data.llm_provider)
+            prov = _sanitize_env_val(data.llm_provider.lower())
+            AuditConfig.LLM_PROVIDER = prov
+            os.environ["LLM_PROVIDER"] = prov
+            update_or_add_env("LLM_PROVIDER", prov)
 
         if data.openrouter_model:
-            AuditConfig.OPENROUTER_MODEL = data.openrouter_model
-            os.environ["OPENROUTER_MODEL"] = data.openrouter_model
-            update_or_add_env("OPENROUTER_MODEL", data.openrouter_model)
+            or_model = _sanitize_env_val(data.openrouter_model)
+            AuditConfig.OPENROUTER_MODEL = or_model
+            os.environ["OPENROUTER_MODEL"] = or_model
+            update_or_add_env("OPENROUTER_MODEL", or_model)
 
         if data.openrouter_auto_free is not None:
             AuditConfig.OPENROUTER_AUTO_FREE = data.openrouter_auto_free
@@ -135,7 +184,7 @@ def save_settings(data: SettingsPayload):
             update_or_add_env("OPENROUTER_AUTO_FREE", str(data.openrouter_auto_free).lower())
 
         if data.api_key and data.api_key.strip():
-            k = data.api_key.strip()
+            k = _sanitize_env_val(data.api_key)
             p = (data.llm_provider or AuditConfig.LLM_PROVIDER).lower()
             if p == "openrouter":
                 AuditConfig.OPENROUTER_API_KEY = k
@@ -162,17 +211,19 @@ def save_settings(data: SettingsPayload):
                 os.environ["ANTHROPIC_API_KEY"] = k
                 update_or_add_env("ANTHROPIC_API_KEY", k)
 
-        with open(env_path, "w", encoding="utf-8") as f:
-            f.writelines(env_lines)
+        if allow_disk_write:
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.writelines(env_lines)
 
         return {
             "status": "success",
+            "persisted": allow_disk_write,
             "active_brain": LLMClient.get_active_provider_name(),
             "council_mode": getattr(AuditConfig, "COUNCIL_MODE", "llm")
         }
     except Exception as e:
         logger.error(f"Save settings error: {e}", exc_info=True)
-        return JSONResponse(status_code=500, content={"error": f"Failed to save settings: {str(e)}"})
+        return JSONResponse(status_code=500, content={"error": "Failed to save settings."})
 
 @app.post("/api/test_ai")
 def test_ai():
@@ -289,7 +340,7 @@ def execute_custom_audit(req: CustomTenderRequest):
         })
     except Exception as e:
         logger.error(f"Custom audit error: {e}", exc_info=True)
-        return JSONResponse(status_code=500, content={"error": f"Custom audit execution failed: {str(e)}"})
+        return JSONResponse(status_code=500, content={"error": "Custom audit execution failed. Check server logs for details."})
 
 @app.post("/api/upload_tender")
 def upload_and_audit(req: FileUploadRequest):
@@ -369,7 +420,7 @@ def upload_and_audit(req: FileUploadRequest):
         })
     except Exception as e:
         logger.error(f"Upload and audit error: {e}", exc_info=True)
-        return JSONResponse(status_code=500, content={"error": f"Document processing failed: {str(e)}"})
+        return JSONResponse(status_code=500, content={"error": "Document processing failed. Please verify file format and try again."})
 
 @app.post("/api/audit_stream")
 async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
@@ -531,8 +582,7 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                 logger.error(f"Streaming audit error: {e}", exc_info=True)
                 events.put({
                     "type": "error",
-                    "error": str(e),
-                    "traceback": traceback.format_exc()
+                    "error": "Audit execution encountered an internal error. Check server logs for details.",
                 })
         finally:
             events.put(None)

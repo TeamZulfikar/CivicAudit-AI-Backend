@@ -173,15 +173,16 @@ class LLMClient:
                 return None
 
             try:
-                client = Groq(api_key=api_key, timeout=8.0)
+                primary_model = AuditConfig.GROQ_MODEL or "openai/gpt-oss-20b"
+                client = Groq(api_key=api_key, timeout=15.0)
                 completion = client.chat.completions.create(
-                    model=AuditConfig.GROQ_MODEL or "llama-3.3-70b-versatile",
+                    model=primary_model,
                     messages=[
                         {"role": "system", "content": system_instruction},
                         {"role": "user", "content": prompt}
                     ],
                     temperature=0.0,
-                    max_tokens=2048
+                    max_tokens=4096
                 )
                 cls._groq_active_key_index = idx
                 if attempt > 0:
@@ -206,18 +207,19 @@ class LLMClient:
                     cls._groq_active_key_index = next_idx
                     continue  # Failover to next key in pool
 
-                # For model unavailability or transient timeout, try lightweight fallback on same key
-                logger.debug(f"Groq primary model error on {key_display}: {e}. Trying instant 8B fallback...")
+                # For model unavailability or transient timeout, try live fallback model on same key
+                fallback_model = "openai/gpt-oss-20b" if primary_model != "openai/gpt-oss-20b" else "qwen/qwen3.8-27b"
+                logger.debug(f"Groq primary model error on {key_display}: {e}. Trying {fallback_model} fallback...")
                 try:
-                    client = Groq(api_key=api_key, timeout=5.0)
+                    client = Groq(api_key=api_key, timeout=12.0)
                     completion = client.chat.completions.create(
-                        model="llama-3.1-8b-instant",
+                        model=fallback_model,
                         messages=[
                             {"role": "system", "content": system_instruction},
                             {"role": "user", "content": prompt}
                         ],
                         temperature=0.0,
-                        max_tokens=2048
+                        max_tokens=4096
                     )
                     cls._groq_active_key_index = idx
                     return completion.choices[0].message.content

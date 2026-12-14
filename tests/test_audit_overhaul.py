@@ -614,3 +614,98 @@ def test_zero_token_domain_skills_routing_and_math_audit():
     finding = AnomalyEngineTool.evaluate_item(bad_math_item, bm, consensus_price=820.0)
     assert finding.unit == "Each"
     assert "BOQ Arithmetic Mismatch" in finding.audit_notes
+
+def test_no_benchmark_skips_council_debate_and_formats_unverified_dossier(monkeypatch):
+    from core.agents.auditor_orchestrator import CivicAuditOrchestrator
+    from core.llm_client import LLMClient
+    from core.tools.dossier_generator import DossierGeneratorTool
+
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda n, *a, **kw: [n]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+
+    council_calls = []
+    monkeypatch.setattr(
+        MultiAgentPriceCouncil,
+        "deliberate",
+        staticmethod(lambda it, bm: council_calls.append(it.name) or (1.0, [], "")),
+    )
+
+    orchestrator = CivicAuditOrchestrator()
+    dossier = orchestrator.audit_tender(
+        tender_id="TND-UNV-01",
+        title="Unverified Item Isolation Test",
+        procuring_entity="Test Entity",
+        tender_source_data={
+            "currency": "USD",
+            "items": [
+                {
+                    "item_id": "U-1",
+                    "name": "Xyzzy Nonexistent Custom Sensor 9999",
+                    "quantity": 3,
+                    "quoted_unit_price": 500.0,
+                    "quoted_total_price": 1500.0,
+                    "unit": "Each",
+                }
+            ],
+        },
+    )
+    assert council_calls == []
+    assert len(dossier.findings) == 1
+    f = dossier.findings[0]
+    assert f.risk_level == "UNVERIFIED"
+    assert f.evidence_tier == "UNVERIFIED"
+    assert f.evidence_url == ""
+
+    md = DossierGeneratorTool.render_markdown(dossier)
+    assert "⚪ UNVERIFIED" in md
+    assert "N/A (No Benchmark)" in md
+
+def test_evidence_tiers_and_no_synthetic_gov_urls(monkeypatch):
+    from core.llm_client import LLMClient
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda n, *a, **kw: [n]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+
+    bm_ref = MarketVerifierTool.query_benchmark("Commercial Desktop PC Core i5", quoted_unit_price=800.0, unit="Each", currency="USD")
+    assert bm_ref.evidence_url.startswith("internal://reference-catalog/")
+    assert "gsa.gov" not in bm_ref.evidence_url
+    assert "procurement.gov" not in bm_ref.evidence_url
+
+    from core.tools.anomaly_engine import AnomalyEngineTool
+    finding = AnomalyEngineTool.evaluate_item(
+        ProcurementLineItem(item_id="1", name="Commercial Desktop PC", quantity=1, quoted_unit_price=800.0, quoted_total_price=800.0, unit="Each"),
+        bm_ref,
+        consensus_price=900.0,
+    )
+    assert finding.evidence_tier == "INTERNAL_REFERENCE_CATALOG"
+
+def test_web_server_security_guards_and_docs_live(monkeypatch):
+    from fastapi.testclient import TestClient
+    import web_server
+
+    client = TestClient(web_server.app)
+
+    # /docs, /openapi.json, and /api/health must be reachable
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/docs").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
+
+    # Admin secret guard + CRLF / invalid provider rejection on /api/save_settings
+    monkeypatch.setenv("ADMIN_API_SECRET", "super-secret-token")
+    res_unauth = client.post("/api/save_settings", json={"council_mode": "hybrid"})
+    assert res_unauth.status_code == 403
+
+    res_bad_prov = client.post(
+        "/api/save_settings",
+        headers={"X-Admin-Secret": "super-secret-token"},
+        json={"llm_provider": "invalid_provider\nINJECT=1"},
+    )
+    assert res_bad_prov.status_code == 400
+
+    res_bad_mode = client.post(
+        "/api/save_settings",
+        headers={"X-Admin-Secret": "super-secret-token"},
+        json={"council_mode": "evil_mode"},
+    )
+    assert res_bad_mode.status_code == 400
