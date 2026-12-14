@@ -394,12 +394,14 @@ def upload_and_audit(req: FileUploadRequest):
                     tender_data["items"] = [it.model_dump() for it in csv_items]
             except Exception:
                 pass
-        # If it's a JSON file, parse directly
+        # If it's a JSON file, parse directly while preserving explicit currency override
         elif filename_lower.endswith(".json"):
             try:
                 json_obj = json.loads(extracted_text)
-                if "items" in json_obj:
+                if isinstance(json_obj, dict) and any(k in json_obj for k in ("items", "line_items", "boq_items")):
                     tender_data = json_obj
+                    if req.currency and req.currency.strip().upper() in ("BDT", "USD"):
+                        tender_data["currency"] = req.currency.strip().upper()
             except Exception:
                 pass
 

@@ -46,7 +46,7 @@ class AuditConfig:
     # 2. Groq (Ultra-fast inference with Multi-Key Rotation Pool)
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     GROQ_API_KEYS: str = os.getenv("GROQ_API_KEYS", "")
-    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
     
     @classmethod
     def get_groq_api_keys(cls) -> list:

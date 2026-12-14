@@ -1,0 +1,380 @@
+{
+  "metadata": {
+    "dataset_name": "CivicAudit-AI 20-Line Labelled Procurement Forensic Benchmark",
+    "version": "1.0.0",
+    "fx_bdt_per_usd": 124.75,
+    "composition": {
+      "fair_prices": 5,
+      "overpriced": 5,
+      "underpriced": 3,
+      "unit_traps": 3,
+      "currency_traps": 2,
+      "unknown_items": 2
+    },
+    "notes": "Each item specifies expected_risk aligned to CivicAudit AnomalyEngineTool thresholds (+30% SUSPICIOUS_WARNING, +75% CRITICAL_RED_FLAG, NO_BENCHMARK -> UNVERIFIED; underpriced lines are NORMAL under current rules since no ABNORMALLY_LOW_BID tier exists)."
+  },
+  "items": [
+    {
+      "item_id": "BOQ-01",
+      "category_group": "fair_price",
+      "sub_label": "Fair Price 1 (BDT PWD SoR)",
+      "name": "Mass concrete (1:2:4) in foundation with brick chips and sand F.M. 1.2",
+      "specification": "Civil works concrete foundation",
+      "category": "Civil Works",
+      "quantity": 15.0,
+      "unit": "cum",
+      "currency": "BDT",
+      "quoted_unit_price": 12500.0,
+      "quoted_total_price": 187500.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 2022 code 03.5.1 floor is 10796.0 BDT/cum; 12500 BDT is within +22%-30% statutory allowance."
+    },
+    {
+      "item_id": "BOQ-02",
+      "category_group": "fair_price",
+      "sub_label": "Fair Price 2 (BDT PWD SoR)",
+      "name": "First class brick works (1:5) with cement sand in foundation and plinth",
+      "specification": "Civil masonry foundation work",
+      "category": "Civil Works",
+      "quantity": 20.0,
+      "unit": "cum",
+      "currency": "BDT",
+      "quoted_unit_price": 10800.0,
+      "quoted_total_price": 216000.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 2022 code 30.1 floor is 9317.0 BDT/cum; 10800 BDT is fair with statutory overheads."
+    },
+    {
+      "item_id": "BOQ-03",
+      "category_group": "fair_price",
+      "sub_label": "Fair Price 3 (USD IT Benchmark)",
+      "name": "Commercial Desktop PC Core i5 13th Gen (8GB RAM, 512GB SSD)",
+      "specification": "Business desktop computer",
+      "category": "IT Hardware",
+      "quantity": 10.0,
+      "unit": "pcs",
+      "currency": "USD",
+      "quoted_unit_price": 790.0,
+      "quoted_total_price": 7900.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [],
+      "ground_truth_rationale": "Reference floor $750.00/pcs; quoted $790 is +5.3% over floor (NORMAL)."
+    },
+    {
+      "item_id": "BOQ-04",
+      "category_group": "fair_price",
+      "sub_label": "Fair Price 4 (USD Heavy Equipment)",
+      "name": "20-Ton Hydraulic Crawler Excavator",
+      "specification": "Heavy earthmoving machinery",
+      "category": "Heavy Equipment",
+      "quantity": 1.0,
+      "unit": "each",
+      "currency": "USD",
+      "quoted_unit_price": 58000.0,
+      "quoted_total_price": 58000.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [],
+      "ground_truth_rationale": "Reference floor $52,000.00/each; quoted $58,000 is within statutory range (NORMAL)."
+    },
+    {
+      "item_id": "BOQ-05",
+      "category_group": "fair_price",
+      "sub_label": "Fair Price 5 (USD Web Snippet)",
+      "name": "A4 Dual-Sided Workgroup Laser Monochrome Printer (40 ppm Duplex)",
+      "specification": "Office network laser printer",
+      "category": "IT Hardware",
+      "quantity": 8.0,
+      "unit": "pcs",
+      "currency": "USD",
+      "quoted_unit_price": 385.0,
+      "quoted_total_price": 3080.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [
+        {
+          "title": "A4 Workgroup Duplex Monochrome Laser Printer 40ppm",
+          "snippet": "A4 Dual-Sided Workgroup Laser Monochrome Printer 40 ppm commercial wholesale price - $340.00 each in stock.",
+          "link": "https://vendor-catalog.example/printer-40ppm"
+        }
+      ],
+      "ground_truth_rationale": "Snippet wholesale floor is $340.00/pcs; quoted $385.00 is +13.2% over floor (NORMAL)."
+    },
+    {
+      "item_id": "BOQ-06",
+      "category_group": "overpriced",
+      "sub_label": "Overpriced 1 (BDT Civil Critical)",
+      "name": "Sand filling in foundation trenches and plinth with sand having F.M. 1.2",
+      "specification": "Civil earthwork foundation sand",
+      "category": "Civil Works",
+      "quantity": 25.0,
+      "unit": "cum",
+      "currency": "BDT",
+      "quoted_unit_price": 4850.0,
+      "quoted_total_price": 121250.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 2022 code 02.10.3 floor is 1332.0 BDT/cum; 4850 BDT is >+198% above consensus (CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-07",
+      "category_group": "overpriced",
+      "sub_label": "Overpriced 2 (USD IT Switch Critical)",
+      "name": "24-Port Gigabit Managed Layer 2 Rackmount Switch",
+      "specification": "Enterprise rackmount network switch",
+      "category": "IT Hardware",
+      "quantity": 4.0,
+      "unit": "each",
+      "currency": "USD",
+      "quoted_unit_price": 2400.0,
+      "quoted_total_price": 9600.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [
+        {
+          "title": "24-Port Gigabit Managed Layer 2 Rackmount Switch",
+          "snippet": "Enterprise 24-Port Gigabit Managed L2 Rackmount Switch commercial pricing - $730.00 each.",
+          "link": "https://vendor-catalog.example/switch-24p"
+        }
+      ],
+      "ground_truth_rationale": "Snippet wholesale floor is $730.00/each; quoted $2,400 is >+169% above consensus (CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-08",
+      "category_group": "overpriced",
+      "sub_label": "Overpriced 3 (USD Peripheral Critical)",
+      "name": "Standard Wired Optical USB Mouse (1000 DPI)",
+      "specification": "Office USB mouse",
+      "category": "IT Peripherals",
+      "quantity": 50.0,
+      "unit": "pcs",
+      "currency": "USD",
+      "quoted_unit_price": 55.0,
+      "quoted_total_price": 2750.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [],
+      "ground_truth_rationale": "Reference floor $4.50/pcs; quoted $55.00 is +901% above consensus (CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-09",
+      "category_group": "overpriced",
+      "sub_label": "Overpriced 4 (USD Steel Rebar Critical)",
+      "name": "Deformed Steel Rebar Grade 60",
+      "specification": "Structural reinforcement steel bar",
+      "category": "Civil Materials",
+      "quantity": 1000.0,
+      "unit": "kg",
+      "currency": "USD",
+      "quoted_unit_price": 4.80,
+      "quoted_total_price": 4800.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [],
+      "ground_truth_rationale": "Reference floor $0.95/kg; quoted $4.80/kg is >+314% above consensus (CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-10",
+      "category_group": "overpriced",
+      "sub_label": "Overpriced 5 (BDT Borderline Warning)",
+      "name": "12 mm cement plaster (1:4) on brick wall and ceiling",
+      "specification": "Civil plaster finishing work",
+      "category": "Civil Works",
+      "quantity": 100.0,
+      "unit": "sqm",
+      "currency": "BDT",
+      "quoted_unit_price": 620.0,
+      "quoted_total_price": 62000.0,
+      "expected_risk": "SUSPICIOUS_WARNING",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 2022 code 15.1.2 floor is 344.0 BDT/sqm (consensus ~419.68 BDT); 620 BDT is +47.7% above consensus (SUSPICIOUS_WARNING)."
+    },
+    {
+      "item_id": "BOQ-11",
+      "category_group": "underpriced",
+      "sub_label": "Underpriced 1 (USD IT Workstation Low Bid)",
+      "name": "Enterprise Core i7 13th Gen Workstation (16GB RAM, 512GB SSD)",
+      "specification": "Engineering desktop workstation",
+      "category": "IT Hardware",
+      "quantity": 5.0,
+      "unit": "pcs",
+      "currency": "USD",
+      "quoted_unit_price": 195.0,
+      "quoted_total_price": 975.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [
+        {
+          "title": "Enterprise Core i7 13th Gen Workstation",
+          "snippet": "Enterprise Core i7 13th Gen Workstation 16GB RAM 512GB SSD commercial unit - $820.00 each.",
+          "link": "https://vendor-catalog.example/workstation-i7"
+        }
+      ],
+      "ground_truth_rationale": "Quoted $195 vs $820 floor (-76%). Under CivicAudit rules (no ABNORMALLY_LOW_BID tier), must stay NORMAL with 0 false criticals."
+    },
+    {
+      "item_id": "BOQ-12",
+      "category_group": "underpriced",
+      "sub_label": "Underpriced 2 (BDT RCC Low Bid)",
+      "name": "Reinforced Cement Concrete (1:1.5:3) with stone chips",
+      "specification": "Structural concrete column and slab",
+      "category": "Civil Works",
+      "quantity": 12.0,
+      "unit": "cum",
+      "currency": "BDT",
+      "quoted_unit_price": 4200.0,
+      "quoted_total_price": 50400.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 2022 code 03.6.2 floor is 16994.0 BDT/cum; quoted 4200 BDT is -75% below floor (NORMAL, 0 false criticals)."
+    },
+    {
+      "item_id": "BOQ-13",
+      "category_group": "underpriced",
+      "sub_label": "Underpriced 3 (BDT Rebar Low Bid)",
+      "name": "Deformed bar Grade 60 reinforcement work in RCC",
+      "specification": "PWD reinforcement steel bar",
+      "category": "Civil Works",
+      "quantity": 500.0,
+      "unit": "kg",
+      "currency": "BDT",
+      "quoted_unit_price": 35.0,
+      "quoted_total_price": 17500.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 2022 code 32.80.2 floor is 112.0 BDT/kg; quoted 35 BDT is -69% below floor (NORMAL, 0 false criticals)."
+    },
+    {
+      "item_id": "BOQ-14",
+      "category_group": "unit_trap",
+      "sub_label": "Unit Trap 1 (box vs piece)",
+      "name": "RJ45 Cat6A Shielded Modular Connector Plug",
+      "specification": "Per 1 single piece plug connector",
+      "category": "IT Cabling",
+      "quantity": 200.0,
+      "unit": "pcs",
+      "currency": "USD",
+      "quoted_unit_price": 45.0,
+      "quoted_total_price": 9000.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [
+        {
+          "title": "RJ45 Cat6A Shielded Modular Connector Plug (Box of 50 pcs)",
+          "snippet": "RJ45 Cat6A Shielded Modular Connector Plug, Box of 50 pcs - $50.00 free shipping.",
+          "link": "https://vendor-catalog.example/rj45-box50"
+        }
+      ],
+      "ground_truth_rationale": "Snippet sells Box of 50 pcs for $50 ($1.00/piece). Quoted $45.00/piece is +3588% gouging (CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-15",
+      "category_group": "unit_trap",
+      "sub_label": "Unit Trap 2 (metre vs 305 m spool)",
+      "name": "Cat6 UTP Solid Copper Network Cable 23AWG",
+      "specification": "Quoted per 1 metre length",
+      "category": "IT Cabling",
+      "quantity": 200.0,
+      "unit": "m",
+      "currency": "USD",
+      "quoted_unit_price": 165.0,
+      "quoted_total_price": 33000.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [
+        {
+          "title": "Cat6 23AWG Solid Copper Bulk Cable 305m Spool",
+          "snippet": "Cat6 23AWG Solid Copper Bulk Ethernet Cable, 305m (1000ft) Spool Box - $165.00 wholesale.",
+          "link": "https://vendor-catalog.example/cat6-305m-spool"
+        }
+      ],
+      "ground_truth_rationale": "Snippet price $165.00 is for a 305m spool ($0.54/metre). Vendor quoted $165.00 per 1 metre (>25,000% overcharge -> CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-16",
+      "category_group": "unit_trap",
+      "sub_label": "Unit Trap 3 (Sqm vs Sqft)",
+      "name": "12 mm cement plaster (1:4) on interior masonry wall",
+      "specification": "Plaster work per square foot",
+      "category": "Civil Works",
+      "quantity": 500.0,
+      "unit": "sqft",
+      "currency": "BDT",
+      "quoted_unit_price": 360.0,
+      "quoted_total_price": 180000.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [],
+      "ground_truth_rationale": "PWD SoR 15.1.2 is 344.0 BDT/sqm = 31.96 BDT/sqft; vendor charged sqm-magnitude 360 BDT per sqft (>+823% -> CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-17",
+      "category_group": "currency_trap",
+      "sub_label": "Currency Trap 1 (BDT tender vs USD snippet)",
+      "name": "Enterprise 16-Port Gigabit Managed PoE Rack Switch",
+      "specification": "Managed PoE+ rack switch",
+      "category": "IT Hardware",
+      "quantity": 4.0,
+      "unit": "each",
+      "currency": "BDT",
+      "quoted_unit_price": 48000.0,
+      "quoted_total_price": 192000.0,
+      "expected_risk": "NORMAL",
+      "serper_organic": [
+        {
+          "title": "Enterprise 16-Port Gigabit Managed PoE+ Switch",
+          "snippet": "Enterprise 16-Port Gigabit Managed PoE+ Switch wholesale distributor price - $360.00 USD each.",
+          "link": "https://vendor-catalog.example/poe-16p"
+        }
+      ],
+      "ground_truth_rationale": "USD $360 * 124.75 = 44,910 BDT floor (consensus ~54,790 BDT); quoted 48,000 BDT is NORMAL (must avoid false critical)."
+    },
+    {
+      "item_id": "BOQ-18",
+      "category_group": "currency_trap",
+      "sub_label": "Currency Trap 2 (USD tender vs BDT snippet)",
+      "name": "24-inch IPS FHD LED Commercial Office Monitor",
+      "specification": "24-inch 1080p office display",
+      "category": "IT Hardware",
+      "quantity": 10.0,
+      "unit": "each",
+      "currency": "USD",
+      "quoted_unit_price": 850.0,
+      "quoted_total_price": 8500.0,
+      "expected_risk": "CRITICAL_RED_FLAG",
+      "serper_organic": [
+        {
+          "title": "24-inch IPS FHD LED Commercial Monitor Dhaka Price",
+          "snippet": "24-inch IPS FHD LED Commercial Office Monitor Bangladesh retail distributor price ৳19,500 BDT Tk.",
+          "link": "https://vendor-catalog.example/monitor-24-bd"
+        }
+      ],
+      "ground_truth_rationale": "19,500 BDT / 124.75 = $156.31 USD floor; quoted $850 USD (~106,037 BDT) is +346% gouging (CRITICAL_RED_FLAG)."
+    },
+    {
+      "item_id": "BOQ-19",
+      "category_group": "unknown",
+      "sub_label": "Unknown Item 1 (USD Unverifiable)",
+      "name": "Xyzzy Proprietary Cryogenic Muon Calibration Chamber Model Q9",
+      "specification": "Custom specialized physics laboratory assembly",
+      "category": "Scientific Equipment",
+      "quantity": 2.0,
+      "unit": "each",
+      "currency": "USD",
+      "quoted_unit_price": 14500.0,
+      "quoted_total_price": 29000.0,
+      "expected_risk": "UNVERIFIED",
+      "serper_organic": [],
+      "ground_truth_rationale": "No SoR, no index, and empty search results -> NO_BENCHMARK -> UNVERIFIED / human review."
+    },
+    {
+      "item_id": "BOQ-20",
+      "category_group": "unknown",
+      "sub_label": "Unknown Item 2 (BDT Unverifiable)",
+      "name": "Custom Hand-Carved Terracotta Acoustic Diffuser Panel Type-ZK7",
+      "specification": "Bespoke heritage architectural acoustic panel",
+      "category": "Special Architectural",
+      "quantity": 10.0,
+      "unit": "sqm",
+      "currency": "BDT",
+      "quoted_unit_price": 12500.0,
+      "quoted_total_price": 125000.0,
+      "expected_risk": "UNVERIFIED",
+      "serper_organic": [],
+      "ground_truth_rationale": "No SoR, no index, and empty search results -> NO_BENCHMARK -> UNVERIFIED / human review."
+    }
+  ]
+}

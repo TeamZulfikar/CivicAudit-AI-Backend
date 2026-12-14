@@ -2,7 +2,8 @@ import os
 import re
 import logging
 import statistics
-from typing import Dict, Any, Optional, List, Union
+import threading
+from typing import Dict, Any, Optional, List, Union, Tuple
 import requests
 from core.models import MarketBenchmark
 from core.llm_client import LLMClient
@@ -28,6 +29,18 @@ class MarketVerifierTool:
     """
     name: str = "market_verifier"
     description: str = "Performs fresh, uncached real-time market benchmark inquiries for audit compliance."
+    _SEARCH_CTX = threading.local()
+
+    _BDT_PRICE_RE = re.compile(
+        r'(?:[\u09f3৳]|Tk\.?|BDT|Taka)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)'
+        r'|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:[\u09f3৳]|Tk\.?|BDT|Taka)\b',
+        re.IGNORECASE,
+    )
+    _USD_PRICE_RE = re.compile(
+        r'(?:US?\$|USD|[\$€£])\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)'
+        r'|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:USD)\b',
+        re.IGNORECASE,
+    )
 
     # Comprehensive master procurement benchmark catalog
     BENCHMARK_INDEX: Dict[str, Dict[str, Any]] = {
@@ -200,6 +213,7 @@ class MarketVerifierTool:
         "cat6 cable spool": {
             "keywords": ["cat6 spool", "cable spool", "network cable spool", "cat6 305m", "305m", "305 meter", "cat6 box", "cat6 cable box", "utp cable box", "spool 305m", "spool (305m)", "utp cable 305m", "305m spool", "cat6 roll", "cat6 drum"],
             "base_fair_price": 165.0,
+            "bulk_length_m": 305.0,
             "range": "$130 - $210 (305m Drum Spool)",
             "source": "[Reference Catalog] Industrial IT Structured Cabling Wholesale Schedule (305m Spool Roll)",
             "evidence": "internal://reference-catalog/cat6-cable-spool"
@@ -235,6 +249,7 @@ class MarketVerifierTool:
         "optical fiber cable": {
             "keywords": ["optical fiber", "fiber optic cable", "armored fiber", "sm fiber", "fiber cable 1km"],
             "base_fair_price": 950.0,
+            "bulk_length_m": 1000.0,
             "range": "$750 - $1,250 (1km spool)",
             "source": "[Reference Catalog] Telecommunications Fiber Infrastructure Schedule (1km Roll)",
             "evidence": "internal://reference-catalog/optical-fiber-cable"
@@ -305,7 +320,7 @@ class MarketVerifierTool:
             "evidence": "internal://reference-catalog/air-conditioner"
         },
         "hdmi cable": {
-            "keywords": ["hdmi cable", "display cable", "cat6", "cable spool"],
+            "keywords": ["hdmi cable", "display cable", "hdmi cord"],
             "base_fair_price": 12.0,
             "range": "$8 - $16",
             "source": "[Reference Catalog] Industrial Electrical Wholesale Master Catalog",
@@ -336,8 +351,12 @@ class MarketVerifierTool:
                 name = spec
                 spec = ""
         else:
-            # Strip code prefixes from name e.g. "CIV-049 - 20-Ton Hydraulic Excavator"
-            name = re.sub(r'^[A-Z0-9\-_]{2,10}\s*[:\|\-\.\)]\s*', '', name).strip()
+            # Strip code prefixes from name (e.g. "CIV-049 - 20-Ton Excavator", "1. Excavator") without stripping dimensions ("24-inch", "20-Ton")
+            name = re.sub(
+                r'^(?:[A-Za-z]+-\d+\s*[:\|\-\.\)]?\s*|[A-Za-z][A-Za-z0-9_]{1,9}\s*[:\|\.\)]\s*|\d{1,4}\s*[:\|\.\)]\s*|[A-Za-z0-9\-_]{2,10}\s+-\s+)',
+                '',
+                name,
+            ).strip()
             name = re.sub(r'^(Item\s*\d+|Line\s*\d+|No\.?\s*\d+)\s*[:\-]?\s*', '', name, flags=re.IGNORECASE).strip()
 
         # Strip parenthetical descriptions from name (e.g. "(16GB RAM, 512GB NVMe SSD, 14-inch FHD)")
@@ -441,40 +460,90 @@ class MarketVerifierTool:
         return queries if queries else [item_name]
 
     @classmethod
-    def _extract_candidate_prices(cls, text: str) -> List[float]:
+    def _extract_snippet_prices(
+        cls,
+        text: str,
+        unit: str = "",
+        target_currency: str = "USD",
+    ) -> Tuple[List[float], str]:
         """
-        Extracts candidate prices and normalizes multi-pack/bulk bundle listings.
-        If a snippet mentions 'Pack of 25' or '10-pack' near the price,
-        divides the price by the pack count to obtain the true single-unit price.
+        Extracts candidate prices with explicit currency tags (BDT vs USD),
+        dividing multi-pack counts for piece items and bulk roll/spool lengths
+        (e.g. 305m spool, 1km roll) when requested unit is linear (m, rft, ft).
         """
         if not text:
-            return []
+            return [], (target_currency or "USD").upper()
 
-        # Detect multi-pack / bundle indicators in snippet
+        unit_low = normalize_unit(unit).lower() if unit else ""
         pack_count = 1
-        pack_patterns = [
-            r'\b(?:pack|box|set|lot|bundle|case|carton|bag)\s*(?:of)?\s*(\d+)\b',
-            r'\b(\d+)[\s-]*(?:pack|pk|pcs|pieces|count|ct)\b'
-        ]
-        for pat in pack_patterns:
-            m = re.search(pat, text, re.IGNORECASE)
-            if m:
-                try:
-                    val = int(m.group(1))
-                    if 2 <= val <= 500:
-                        pack_count = val
-                        break
-                except Exception:
-                    pass
+        if unit_low not in ("box", "pack", "set", "lot", "roll", "spool", "drum", "carton", "bag"):
+            pack_patterns = [
+                r'\b(?:pack|box|set|lot|bundle|case|carton|bag)\s*(?:of)?\s*(\d+)\b',
+                r'\b(\d+)[\s-]*(?:pack|pk|pcs|pieces|count|ct)\b',
+            ]
+            for pat in pack_patterns:
+                m = re.search(pat, text, re.IGNORECASE)
+                if m:
+                    try:
+                        val = int(m.group(1))
+                        if 2 <= val <= 500:
+                            pack_count = val
+                            break
+                    except Exception:
+                        pass
 
-        prices: List[float] = []
-        for m in re.findall(r'(?:[\$€৳£]|USD\b)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?)', text, re.IGNORECASE):
-            raw_val = safe_float(m, 0.0)
-            if raw_val <= 0:
-                continue
-            unit_val = round(raw_val / pack_count, 2) if pack_count > 1 else raw_val
-            if 0.10 <= unit_val <= 250000.0:
-                prices.append(unit_val)
+        length_divisor = 1.0
+        if unit_low in ("m", "rm", "rft", "ft") and re.search(r'\b(?:spool|roll|drum|reel|pull\s*box|box)\b', text, re.IGNORECASE):
+            m_metric = re.search(r'\b(\d+(?:\.\d+)?)\s*(km|m|meter|meters|metre|metres)\b', text, re.IGNORECASE)
+            if m_metric:
+                val_len = safe_float(m_metric.group(1), 0.0)
+                if m_metric.group(2).lower() == "km":
+                    val_len *= 1000.0
+                if val_len >= 10.0:
+                    length_divisor = val_len if unit_low in ("m", "rm") else (val_len / 0.3048)
+            else:
+                m_ft = re.search(r'\b(\d+(?:\.\d+)?)\s*(?:ft|feet|rft)\b', text, re.IGNORECASE)
+                if m_ft:
+                    val_ft = safe_float(m_ft.group(1), 0.0)
+                    if val_ft >= 30.0:
+                        length_divisor = val_ft if unit_low in ("rft", "ft") else (val_ft * 0.3048)
+
+        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+
+        def _scan(pat: re.Pattern, max_cap: float) -> List[float]:
+            vals: List[float] = []
+            for m in pat.finditer(text):
+                raw_str = m.group(1) or m.group(2)
+                raw_val = safe_float(raw_str, 0.0)
+                if raw_val <= 0:
+                    continue
+                if length_divisor > 1.0:
+                    unit_val = round(raw_val / length_divisor, 2)
+                elif pack_count > 1:
+                    unit_val = round(raw_val / pack_count, 2)
+                else:
+                    unit_val = raw_val
+                if 0.05 <= unit_val <= max_cap:
+                    vals.append(unit_val)
+            return vals
+
+        bdt_prices = _scan(cls._BDT_PRICE_RE, 250000.0 * fx)
+        usd_prices = _scan(cls._USD_PRICE_RE, 250000.0)
+        pref = (target_currency or "USD").strip().upper()
+        if pref == "BDT" and bdt_prices:
+            return bdt_prices, "BDT"
+        if pref == "USD" and usd_prices:
+            return usd_prices, "USD"
+        if bdt_prices:
+            return bdt_prices, "BDT"
+        if usd_prices:
+            return usd_prices, "USD"
+        return [], pref
+
+    @classmethod
+    def _extract_candidate_prices(cls, text: str, unit: str = "") -> List[float]:
+        """Backward-compatible price extraction wrapper returning numeric candidate values."""
+        prices, _ = cls._extract_snippet_prices(text, unit=unit)
         return prices
 
     @classmethod
@@ -557,8 +626,8 @@ class MarketVerifierTool:
         # 1. Grounded category checks when item_name is known
         if category_anchor:
             base = category_anchor["base_fair_price"]
-            # Heavy machinery (Excavators, Rollers, Dump Trucks, Ventilators)
-            if base >= 25000.0 and (scraped_price < 8000.0 or scraped_price < base * 0.25):
+            # Heavy machinery / hospital capital assets (Excavators, Rollers, Dump Trucks, ICU Ventilators)
+            if base >= 25000.0 and (scraped_price < 8000.0 or scraped_price < base * 0.50):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for heavy capital asset (base ${base:,.2f}).")
                 return False
             # Mid-tier equipment (Servers, Smart Boards, Photocopiers)
@@ -585,6 +654,100 @@ class MarketVerifierTool:
         return True
 
     @classmethod
+    def _evaluate_search_snippets(
+        cls,
+        provider_name: str,
+        ai_source_prefix: str,
+        default_url: str,
+        query: str,
+        snippets: List[Dict[str, str]],
+        quoted_price: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Shared AI + currency/unit-aware regex snippet evaluator for DDG, Serper, and Tavily."""
+        if not snippets:
+            return None
+
+        unit = getattr(cls._SEARCH_CTX, "unit", "") or ""
+        target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
+        domain_skill = getattr(cls._SEARCH_CTX, "domain_skill", "") or ""
+        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+        quoted_native = getattr(cls._SEARCH_CTX, "quoted_native", None)
+        quoted_for_ai = float(quoted_native) if quoted_native is not None else quoted_price
+        quoted_usd = (quoted_for_ai / fx) if (target_cur == "BDT" and quoted_for_ai > 0) else quoted_price
+
+        if LLMClient.is_available():
+            try:
+                ai_extract = LLMClient.extract_price_from_search_snippets(
+                    query,
+                    snippets,
+                    quoted_for_ai,
+                    unit=unit,
+                    currency=target_cur,
+                    domain_skill=domain_skill,
+                )
+                if ai_extract:
+                    raw_fair = float(ai_extract["fair_price"])
+                    ext_cur = str(ai_extract.get("extracted_currency") or target_cur).strip().upper()
+                    fair_usd = (raw_fair / fx) if ext_cur == "BDT" else raw_fair
+                    if cls._is_price_sane(fair_usd, query, quoted_usd):
+                        return {
+                            "fair_price": round(raw_fair, 2),
+                            "currency": ext_cur,
+                            "source": f"{ai_source_prefix} ({ai_extract.get('source_title', provider_name)})",
+                            "evidence": ai_extract.get("source_url") or default_url,
+                            "confidence": ai_extract["confidence"],
+                        }
+            except Exception as e:
+                logger.debug(f"AI price extraction from {provider_name} skipped: {e}")
+
+        target_pool: List[float] = []
+        bdt_pool: List[float] = []
+        usd_pool: List[float] = []
+        for s in snippets:
+            combined = f"{s.get('title', '')} {s.get('body', '') or s.get('snippet', '')}"
+            cand, c_cur = cls._extract_snippet_prices(combined, unit=unit, target_currency=target_cur)
+            if c_cur == "BDT":
+                bdt_pool.extend(cand)
+            else:
+                usd_pool.extend(cand)
+
+        if target_cur == "BDT" and bdt_pool:
+            target_pool, det_cur = bdt_pool, "BDT"
+        elif target_cur == "USD" and usd_pool:
+            target_pool, det_cur = usd_pool, "USD"
+        elif bdt_pool:
+            target_pool, det_cur = bdt_pool, "BDT"
+        else:
+            target_pool, det_cur = usd_pool, "USD"
+
+        quoted_in_det = (quoted_usd * fx) if det_cur == "BDT" else quoted_usd
+        fair_price = cls._filter_and_aggregate_prices(target_pool, query, quoted_in_det)
+        if fair_price and fair_price > 0:
+            fair_usd = (fair_price / fx) if det_cur == "BDT" else fair_price
+            if cls._is_price_sane(fair_usd, query, quoted_usd):
+                return {
+                    "fair_price": fair_price,
+                    "currency": det_cur,
+                    "source": f"Fresh {provider_name} Intel ({len(target_pool)} market data points)",
+                    "evidence": default_url,
+                    "confidence": 0.95 if provider_name != "DuckDuckGo Lite" else 0.90,
+                }
+        return None
+
+    @classmethod
+    def _build_engine_query(cls, query: str) -> str:
+        target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
+        unit = getattr(cls._SEARCH_CTX, "unit", "") or ""
+        unit_hint = (
+            f" per {unit}"
+            if unit and unit.lower() not in query.lower() and unit.lower() not in ("unit", "each", "nos", "pcs")
+            else ""
+        )
+        if target_cur == "BDT":
+            return f"{query}{unit_hint} price in Bangladesh BDT"
+        return f"{query}{unit_hint} wholesale price USD"
+
+    @classmethod
     def _search_duckduckgo(cls, query: str, quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
         """
         Step 1 (Primary): DuckDuckGo fresh live search with Lite backend & Median pricing.
@@ -596,39 +759,20 @@ class MarketVerifierTool:
                 from duckduckgo_search import DDGS
 
             with DDGS(timeout=3.0) as ddgs:
-                search_query = f"{query} wholesale price USD"
-                results = list(ddgs.text(search_query, max_results=5))
-
-                # 1. Try AI Forensic Semantic Price Extraction from snippets first
-                if results and LLMClient.is_available():
-                    try:
-                        snippets = [{"title": r.get("title", ""), "body": r.get("body", "")} for r in results]
-                        ai_extract = LLMClient.extract_price_from_search_snippets(query, snippets, quoted_price)
-                        if ai_extract and cls._is_price_sane(ai_extract["fair_price"], query, quoted_price):
-                            evidence_url = results[0].get("href", "https://duckduckgo.com")
-                            return {
-                                "fair_price": round(ai_extract["fair_price"], 2),
-                                "source": f"Fresh AI Web Intel ({ai_extract.get('source_title', 'DuckDuckGo')})",
-                                "evidence": evidence_url,
-                                "confidence": ai_extract["confidence"]
-                            }
-                    except Exception as e:
-                        logger.debug(f"AI price extraction from DuckDuckGo skipped: {e}")
-
-                prices: List[float] = []
-                for res in results:
-                    combined = f"{res.get('title', '')} {res.get('body', '')}"
-                    prices.extend(cls._extract_candidate_prices(combined))
-
-                fair_price = cls._filter_and_aggregate_prices(prices, query, quoted_price)
-                if fair_price and fair_price > 0:
-                    evidence_url = results[0].get("href", "https://duckduckgo.com")
-                    return {
-                        "fair_price": fair_price,
-                        "source": f"Fresh Web Intel (DuckDuckGo Lite - {len(prices)} market data points)",
-                        "evidence": evidence_url,
-                        "confidence": 0.90
-                    }
+                results = list(ddgs.text(cls._build_engine_query(query), max_results=5))
+                snippets = [
+                    {"title": r.get("title", ""), "body": r.get("body", ""), "url": r.get("href", "")}
+                    for r in results
+                ]
+                default_url = results[0].get("href", "https://duckduckgo.com") if results else "https://duckduckgo.com"
+                return cls._evaluate_search_snippets(
+                    "DuckDuckGo Lite",
+                    "Fresh AI Web Intel",
+                    default_url,
+                    query,
+                    snippets,
+                    quoted_price,
+                )
         except Exception as e:
             logger.info(f"DuckDuckGo search unavailable or rate-limited: {e}. Failing over to Serper.dev...")
         return None
@@ -648,53 +792,33 @@ class MarketVerifierTool:
             "X-API-KEY": api_key,
             "Content-Type": "application/json"
         }
-        payload = {"q": f"{query} wholesale price USD"}
+        payload = {"q": cls._build_engine_query(query)}
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=3.5)
             if resp.status_code == 200:
                 data = resp.json()
-
-                # 1. Try AI Forensic Semantic Price Extraction from snippets
-                if LLMClient.is_available():
-                    try:
-                        snippets = []
-                        for shop in data.get("shopping", []):
-                            snippets.append({"title": shop.get("title", ""), "body": f"Price: {shop.get('price', '')}"})
-                        for org in data.get("organic", []):
-                            snippets.append({"title": org.get("title", ""), "body": org.get("snippet", "")})
-                        if snippets:
-                            ai_extract = LLMClient.extract_price_from_search_snippets(query, snippets, quoted_price)
-                            if ai_extract and cls._is_price_sane(ai_extract["fair_price"], query, quoted_price):
-                                first_link = data.get("organic", [{}])[0].get("link", "https://google.com")
-                                return {
-                                    "fair_price": round(ai_extract["fair_price"], 2),
-                                    "source": f"Fresh AI Google Intel ({ai_extract.get('source_title', 'Serper')})",
-                                    "evidence": first_link,
-                                    "confidence": ai_extract["confidence"]
-                                }
-                    except Exception as e:
-                        logger.debug(f"AI price extraction from Serper skipped: {e}")
-
-                prices: List[float] = []
+                snippets = []
                 for shop in data.get("shopping", []):
-                    title = shop.get("title", "")
-                    raw_price = shop.get("price", "")
-                    combined = f"{title} Price: {raw_price}"
-                    prices.extend(cls._extract_candidate_prices(combined))
-
+                    snippets.append({
+                        "title": shop.get("title", ""),
+                        "body": f"Price: {shop.get('price', '')}",
+                        "url": shop.get("link", ""),
+                    })
                 for org in data.get("organic", []):
-                    combined = f"{org.get('title', '')} {org.get('snippet', '')}"
-                    prices.extend(cls._extract_candidate_prices(combined))
-
-                fair_price = cls._filter_and_aggregate_prices(prices, query, quoted_price)
-                if fair_price and fair_price > 0:
-                    first_link = data.get("organic", [{}])[0].get("link", "https://google.com")
-                    return {
-                        "fair_price": fair_price,
-                        "source": f"Fresh Google Serper Intel ({len(prices)} market data points)",
-                        "evidence": first_link,
-                        "confidence": 0.95
-                    }
+                    snippets.append({
+                        "title": org.get("title", ""),
+                        "body": org.get("snippet", ""),
+                        "url": org.get("link", ""),
+                    })
+                default_url = data.get("organic", [{}])[0].get("link", "https://google.com") if data.get("organic") else "https://google.com"
+                return cls._evaluate_search_snippets(
+                    "Google Serper",
+                    "Fresh AI Google Intel",
+                    default_url,
+                    query,
+                    snippets,
+                    quoted_price,
+                )
         except Exception as e:
             logger.debug(f"Serper search failed: {e}")
         return None
@@ -711,7 +835,7 @@ class MarketVerifierTool:
         url = "https://api.tavily.com/search"
         payload = {
             "api_key": api_key,
-            "query": f"{query} wholesale price USD",
+            "query": cls._build_engine_query(query),
             "search_depth": "basic",
             "include_answer": True,
             "max_results": 5
@@ -722,42 +846,21 @@ class MarketVerifierTool:
                 data = resp.json()
                 results = data.get("results", [])
                 answer = data.get("answer", "")
-
-                # 1. Try AI Forensic Semantic Price Extraction
-                if LLMClient.is_available() and (results or answer):
-                    try:
-                        snippets = [{"title": r.get("title", ""), "body": r.get("content", "")} for r in results]
-                        if answer:
-                            snippets.insert(0, {"title": "Tavily Answer", "body": answer})
-                        ai_extract = LLMClient.extract_price_from_search_snippets(query, snippets, quoted_price)
-                        if ai_extract and cls._is_price_sane(ai_extract["fair_price"], query, quoted_price):
-                            evidence_url = results[0].get("url", "https://tavily.com") if results else "https://tavily.com"
-                            return {
-                                "fair_price": round(ai_extract["fair_price"], 2),
-                                "source": f"Fresh AI Tavily Intel ({ai_extract.get('source_title', 'Tavily')})",
-                                "evidence": evidence_url,
-                                "confidence": ai_extract["confidence"]
-                            }
-                    except Exception as e:
-                        logger.debug(f"AI price extraction from Tavily skipped: {e}")
-
-                prices: List[float] = []
+                snippets = [
+                    {"title": r.get("title", ""), "body": r.get("content", ""), "url": r.get("url", "")}
+                    for r in results
+                ]
                 if answer:
-                    prices.extend(cls._extract_candidate_prices(answer))
-
-                for r in results:
-                    combined = f"{r.get('title', '')} {r.get('content', '')}"
-                    prices.extend(cls._extract_candidate_prices(combined))
-
-                fair_price = cls._filter_and_aggregate_prices(prices, query, quoted_price)
-                if fair_price and fair_price > 0:
-                    evidence_url = results[0].get("url", "https://tavily.com") if results else "https://tavily.com"
-                    return {
-                        "fair_price": fair_price,
-                        "source": f"Fresh Tavily AI Intel ({len(prices)} market data points)",
-                        "evidence": evidence_url,
-                        "confidence": 0.96
-                    }
+                    snippets.insert(0, {"title": "Tavily Answer", "body": answer, "url": ""})
+                default_url = results[0].get("url", "https://tavily.com") if results else "https://tavily.com"
+                return cls._evaluate_search_snippets(
+                    "Tavily AI",
+                    "Fresh AI Tavily Intel",
+                    default_url,
+                    query,
+                    snippets,
+                    quoted_price,
+                )
         except Exception as e:
             logger.debug(f"Tavily search failed: {e}")
         return None
@@ -981,20 +1084,30 @@ class MarketVerifierTool:
         else:  # obscura_first
             providers = [call_obscura, cls._search_serper, cls._search_duckduckgo, cls._search_tavily]
 
-        for q in query_list[:2]:
-            if not q or not str(q).strip():
-                continue
-            cleaned_q = str(q).strip()
-            for search_fn in providers:
-                if search_fn is call_obscura:
-                    res = search_fn(cleaned_q, quoted_price)
-                else:
-                    # External USD search APIs expect USD-scaled quoted_price
-                    fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
-                    qp_usd = (quoted_price / fx) if (currency.upper() == "BDT" and quoted_price > 0) else quoted_price
-                    res = search_fn(cleaned_q, qp_usd)
-                if res:
-                    return res
+        cls._SEARCH_CTX.unit = unit
+        cls._SEARCH_CTX.currency = currency
+        cls._SEARCH_CTX.domain_skill = domain_skill
+        cls._SEARCH_CTX.quoted_native = quoted_price
+        try:
+            for q in query_list[:2]:
+                if not q or not str(q).strip():
+                    continue
+                cleaned_q = str(q).strip()
+                for search_fn in providers:
+                    if search_fn is call_obscura:
+                        res = search_fn(cleaned_q, quoted_price)
+                    else:
+                        # External USD search APIs expect USD-scaled quoted_price
+                        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+                        qp_usd = (quoted_price / fx) if (currency.upper() == "BDT" and quoted_price > 0) else quoted_price
+                        res = search_fn(cleaned_q, qp_usd)
+                    if res:
+                        return res
+        finally:
+            cls._SEARCH_CTX.unit = ""
+            cls._SEARCH_CTX.currency = "USD"
+            cls._SEARCH_CTX.domain_skill = ""
+            cls._SEARCH_CTX.quoted_native = None
 
         return None
 
@@ -1023,6 +1136,43 @@ class MarketVerifierTool:
         except Exception as e:
             logger.debug(f"PWD SoR match skipped: {e}")
             return None
+
+    @classmethod
+    def _build_live_benchmark(
+        cls,
+        item_name: str,
+        live_result: Dict[str, Any],
+        is_bdt: bool,
+        fx: float,
+        quoted_usd: float,
+        source_prefix: str = "",
+        history_label: str = "Fresh Live Browser/Web Extract",
+    ) -> Optional[MarketBenchmark]:
+        res_cur = (live_result.get("currency") or "USD").upper()
+        raw_val = float(live_result["fair_price"])
+        fair_usd = (raw_val / fx) if res_cur == "BDT" else raw_val
+        if not cls._is_price_sane(fair_usd, item_name, quoted_usd):
+            return None
+
+        src_base = f"{source_prefix}{live_result['source']}" if source_prefix else live_result["source"]
+        if is_bdt and res_cur == "USD":
+            fair_out = round(raw_val * fx, 2)
+            src = f"{src_base} [Converted @ ৳{fx}/USD]"
+        elif (not is_bdt) and res_cur == "BDT":
+            fair_out = round(raw_val / fx, 2)
+            src = f"{src_base} [Converted @ ৳{fx}/USD]"
+        else:
+            fair_out = round(raw_val, 2)
+            src = src_base
+
+        return MarketBenchmark(
+            item_name=item_name,
+            fair_market_unit_price=fair_out,
+            price_source=src,
+            confidence_score=live_result["confidence"],
+            evidence_url=live_result["evidence"],
+            historical_benchmark_range=history_label,
+        )
 
     @classmethod
     def query_benchmark(
@@ -1080,27 +1230,9 @@ class MarketVerifierTool:
             domain_skill=skill_brief,
         )
         if live_result:
-            res_cur = (live_result.get("currency") or "USD").upper()
-            raw_val = float(live_result["fair_price"])
-            fair_usd = (raw_val / fx) if res_cur == "BDT" else raw_val
-            if cls._is_price_sane(fair_usd, item_name, quoted_usd):
-                if is_bdt and res_cur == "USD":
-                    fair_out = round(raw_val * fx, 2)
-                    src = live_result["source"] + f" [Converted @ ৳{fx}/USD]"
-                elif (not is_bdt) and res_cur == "BDT":
-                    fair_out = round(raw_val / fx, 2)
-                    src = live_result["source"] + f" [Converted @ ৳{fx}/USD]"
-                else:
-                    fair_out = round(raw_val, 2)
-                    src = live_result["source"]
-                return MarketBenchmark(
-                    item_name=item_name,
-                    fair_market_unit_price=fair_out,
-                    price_source=src,
-                    confidence_score=live_result["confidence"],
-                    evidence_url=live_result["evidence"],
-                    historical_benchmark_range="Fresh Live Browser/Web Extract"
-                )
+            bm = cls._build_live_benchmark(item_name, live_result, is_bdt, fx, quoted_usd)
+            if bm:
+                return bm
 
         # 2. Match against Master Procurement Schedules (Federal, State PWD & Healthcare Baseline)
         combined_text = f"{' '.join(search_queries)} {item_name} {specification}".lower()
@@ -1126,8 +1258,16 @@ class MarketVerifierTool:
 
         if best_match:
             base_usd = float(best_match["base_fair_price"])
-            fair_out = round(base_usd * fx, 2) if is_bdt else base_usd
-            src = best_match["source"] + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
+            src = best_match["source"]
+            unit_low = (unit or "").strip().lower()
+            bulk_m = float(best_match.get("bulk_length_m") or 0.0)
+            if bulk_m > 1.0 and unit_low in ("m", "rm", "rft", "ft"):
+                divisor = bulk_m if unit_low in ("m", "rm") else (bulk_m / 0.3048)
+                base_usd = round(base_usd / divisor, 4)
+                src = f"{src} [Normalized per {unit or unit_low}]"
+
+            fair_out = round(base_usd * fx, 2) if is_bdt else round(base_usd, 2)
+            src = src + (f" [Converted @ ৳{fx}/USD]" if is_bdt else "")
             return MarketBenchmark(
                 item_name=item_name,
                 fair_market_unit_price=fair_out,
@@ -1137,14 +1277,15 @@ class MarketVerifierTool:
                 historical_benchmark_range=best_match["range"]
             )
 
-        # 3. Targeted AI Semantic Resolution (Only invoked when Web Search + Catalog fail)
+        # 3. Targeted AI Search Refinement (ONLY verifies real web search results; NEVER invents prices)
         if LLMClient.is_available():
             semantic_meta = LLMClient.resolve_semantic_category(
                 primary_query, specification, unit=unit, currency=target_cur, domain_skill=skill_brief
             )
             if semantic_meta and isinstance(semantic_meta, dict):
-                search_term = str(semantic_meta.get("search_term") or primary_query).strip()
-                if search_term:
+                search_term = str(semantic_meta.get("search_term") or "").strip()
+                already_queried = {q.lower() for q in search_queries}
+                if search_term and search_term.lower() not in already_queried:
                     live_result = cls._search_live_web_price(
                         search_term,
                         quoted_unit_price if is_bdt else quoted_usd,
@@ -1152,50 +1293,20 @@ class MarketVerifierTool:
                         currency=target_cur,
                         domain_skill=skill_brief,
                     )
-                if live_result:
-                    res_cur = (live_result.get("currency") or "USD").upper()
-                    raw_val = float(live_result["fair_price"])
-                    fair_usd = (raw_val / fx) if res_cur == "BDT" else raw_val
-                    if cls._is_price_sane(fair_usd, item_name, quoted_usd):
-                        if is_bdt and res_cur == "USD":
-                            fair_out = round(raw_val * fx, 2)
-                            src = f"AI Semantic: {live_result['source']} [Converted @ ৳{fx}/USD]"
-                        elif (not is_bdt) and res_cur == "BDT":
-                            fair_out = round(raw_val / fx, 2)
-                            src = f"AI Semantic: {live_result['source']} [Converted @ ৳{fx}/USD]"
-                        else:
-                            fair_out = round(raw_val, 2)
-                            src = f"AI Semantic: {live_result['source']}"
-                        return MarketBenchmark(
-                            item_name=item_name,
-                            fair_market_unit_price=fair_out,
-                            price_source=src,
-                            confidence_score=live_result["confidence"],
-                            evidence_url=live_result["evidence"],
-                            historical_benchmark_range="Fresh Semantic Browser/Web Search"
+                    if live_result:
+                        bm = cls._build_live_benchmark(
+                            item_name,
+                            live_result,
+                            is_bdt,
+                            fx,
+                            quoted_usd,
+                            source_prefix="AI Semantic: ",
+                            history_label="Fresh Semantic Browser/Web Search",
                         )
-                elif semantic_meta and safe_float(semantic_meta.get("estimated_fair_price_usd"), 0.0) > 0:
-                    est_val = safe_float(semantic_meta.get("estimated_fair_price_usd"))
-                    est_cur = str(semantic_meta.get("currency") or "USD").upper()
-                    if is_bdt and est_cur == "USD":
-                        fair_out = round(est_val * fx, 2)
-                        src = f"LLM Heuristic Estimate [Converted @ ৳{fx}/USD]"
-                    elif (not is_bdt) and est_cur == "BDT":
-                        fair_out = round(est_val / fx, 2)
-                        src = f"LLM Heuristic Estimate [Converted @ ৳{fx}/USD]"
-                    else:
-                        fair_out = round(est_val, 2)
-                        src = "LLM Heuristic Estimate (Unverified Live Source)"
-                    return MarketBenchmark(
-                        item_name=item_name,
-                        fair_market_unit_price=fair_out,
-                        price_source=src,
-                        confidence_score=0.65,
-                        evidence_url="",
-                        historical_benchmark_range="LLM Heuristic Estimate"
-                    )
+                        if bm:
+                            return bm
 
-        # 4. Honest NO_BENCHMARK (Never invent a fake quoted * 0.85 floor)
+        # 4. Honest NO_BENCHMARK (Never invent a fake heuristic price)
         return MarketBenchmark(
             item_name=item_name,
             fair_market_unit_price=0.0,

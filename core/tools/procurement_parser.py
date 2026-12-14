@@ -118,6 +118,9 @@ class ProcurementParserTool:
             elif total_price <= 0 and unit_price > 0:
                 total_price = round(unit_price * max(1, quantity), 2)
                 
+            cur_val = str(it.get("currency") or "USD").strip().upper()
+            if cur_val not in ("BDT", "USD"):
+                cur_val = "USD"
             items.append(ProcurementLineItem(
                 item_id=str(it.get("item_id") or f"BOQ-{idx:03d}"),
                 name=name,
@@ -127,6 +130,7 @@ class ProcurementParserTool:
                 quoted_unit_price=unit_price,
                 quoted_total_price=total_price,
                 unit=str(it.get("unit") or it.get("unit_raw") or "").strip(),
+                currency=cur_val,
             ))
         return items
 
@@ -510,6 +514,54 @@ class ProcurementParserTool:
             except Exception:
                 pass
 
+        # Stage 1b: Fast Structured Pipe/Tab Table Parsing (Instant, Zero LLM Tokens)
+        non_empty_lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+        if non_empty_lines and all(len(re.split(r'\s*\|\s*|\t+', ln)) >= 3 for ln in non_empty_lines):
+            pipe_items: List[ProcurementLineItem] = []
+            for p_idx, ln in enumerate(non_empty_lines, 1):
+                if _is_summary_or_footer_row(ln):
+                    continue
+                parts = [p.strip() for p in re.split(r'\s*\|\s*|\t+', ln) if p.strip()]
+                if len(parts) >= 3:
+                    first_part = parts[0]
+                    is_id = bool(re.match(r'^(?:[A-Za-z][A-Za-z0-9\-_]{1,9}|\d{1,4}[\.\)]?)$', first_part))
+                    if is_id:
+                        p_id = first_part.rstrip('.)')
+                        p_name = parts[1]
+                        rem = parts[2:]
+                    else:
+                        p_id = f"BOQ-{p_idx:03d}"
+                        p_name = first_part
+                        rem = parts[1:]
+                    nums = []
+                    u_tok = ""
+                    spec_pts = []
+                    for tok in rem:
+                        v = safe_float(tok, default=-1.0)
+                        if v >= 0 and re.search(r'\d', tok) and not _UNIT_TOKEN_RE.fullmatch(tok.strip()):
+                            nums.append(v)
+                        elif not u_tok and _extract_unit_token(tok) and len(tok.strip()) <= 16:
+                            u_tok = _extract_unit_token(tok)
+                        else:
+                            spec_pts.append(tok)
+                    if nums and len(p_name) > 1 and not _is_summary_or_footer_row(p_name):
+                        p_qty = nums[0] if len(nums) >= 2 and nums[0] > 0 else 1.0
+                        p_rate = nums[1] if len(nums) >= 2 else nums[0]
+                        if p_rate > 0:
+                            p_spec = " ".join(spec_pts) if spec_pts else "Standard tender technical specifications"
+                            pipe_items.append(ProcurementLineItem(
+                                item_id=p_id,
+                                name=p_name,
+                                specification=p_spec,
+                                category="Procurement Asset",
+                                quantity=p_qty,
+                                quoted_unit_price=p_rate,
+                                quoted_total_price=round(p_rate * p_qty, 2),
+                                unit=u_tok or _extract_unit_token(f"{p_name} {p_spec}"),
+                            ))
+            if len(pipe_items) == len(non_empty_lines):
+                return pipe_items
+
         # Stage 2: AI LLM Extraction (High-accuracy semantic parsing for messy PDF / OCR / unstructured text)
         if LLMClient.is_available():
             try:
@@ -525,13 +577,18 @@ class ProcurementParserTool:
                         raw_unit_p = safe_float(it.get("quoted_unit_price"), default=0.0)
                         if _is_summary_or_footer_row(raw_name, unit=unit_val, qty=raw_qty, rate=raw_unit_p if raw_unit_p > 0 else None):
                             continue
-                        raw_id = str(it.get("item_id") or it.get("code") or f"AI-{idx:03d}").strip()
-                        
-                        # Separate prefix code if present
-                        code_m = re.match(r'^([A-Z0-9\-_]{2,10})\s*[:\|\-\.\)]\s*(.+)$', raw_name)
-                        if code_m:
-                            raw_id = code_m.group(1).strip()
-                            raw_name = code_m.group(2).strip()
+                        explicit_item_id = str(it.get("item_id") or it.get("code") or "").strip()
+                        raw_id = explicit_item_id or f"AI-{idx:03d}"
+
+                        # Separate prefix code only when item_id was not explicitly extracted and avoid splitting measurements like "20-Ton"
+                        if not explicit_item_id or raw_id.startswith(("AI-", "BOQ-")):
+                            code_m = re.match(
+                                r'^([A-Za-z][A-Za-z0-9\-_]{1,9})\s*[:\|\.]\s*(.+)$|^([A-Za-z]+-\d+)\s+-\s+(.+)$',
+                                raw_name,
+                            )
+                            if code_m:
+                                raw_id = (code_m.group(1) or code_m.group(3)).strip()
+                                raw_name = (code_m.group(2) or code_m.group(4)).strip()
                             
                         qty = raw_qty if (raw_qty is not None and raw_qty > 0) else 1.0
                         unit_price = raw_unit_p

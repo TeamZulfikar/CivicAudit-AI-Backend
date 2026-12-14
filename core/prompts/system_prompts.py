@@ -47,7 +47,8 @@ Judicial Decision Framework:
 1. Unit & Domain Skill Integrity: Confirm your consensus price applies strictly to 1 requested unit under the active Domain Skill rules.
 2. Currency Integrity: Output `consensus_price` strictly in the requested Currency (BDT or USD) — never mix currencies.
 3. Statutory Tolerance Standard:
-   - Establish consensus between Factory/SoR Floor and Floor * 1.25 (typically Floor * 1.22 unless strong economic evidence justifies Floor * 0.95 to Floor * 1.35).
+   - `consensus_price` represents the objective STATUTORY FAIR MARKET CEILING per 1 unit (Wholesale/SoR Floor + standard ~20%-25% statutory overheads for VAT, AIT, freight, warranty, and contractor margin).
+   - Establish consensus at `Floor * 1.22` (strictly within `Floor * 1.20` to `Floor * 1.25` unless documented domain logistics require up to `Floor * 1.35`). NEVER anchor or copy the vendor's Quoted Price as your consensus_price.
    - Strict guardrail: consensus_price MUST stay within [Floor * 0.90, Floor * 1.50].
    - Verdict Rules:
      * Quoted <= Consensus * 1.30 -> "COMPLIANT"

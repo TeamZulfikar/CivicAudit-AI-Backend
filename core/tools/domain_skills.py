@@ -42,6 +42,13 @@ _UNIT_CANONICAL_MAP: Dict[str, str] = {
     "lot": "Lot",
     "bag": "Bag",
     "ltr": "Ltr",
+    "m": "m",
+    "meter": "m",
+    "meters": "m",
+    "metre": "m",
+    "metres": "m",
+    "ft": "ft",
+    "feet": "ft",
     "rm": "RM",
     "rft": "Rft",
 }

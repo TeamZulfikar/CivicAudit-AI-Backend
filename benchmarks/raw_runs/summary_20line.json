@@ -1,0 +1,64 @@
+{
+  "aggregate": [
+    {
+      "setup_key": "deterministic",
+      "model_name_version": "Deterministic Statutory Formula (`PWD-SoR-2022 + Floor*1.22 (0 LLM tokens)`)",
+      "runs": 1,
+      "correct_per_run": [
+        "20/20"
+      ],
+      "mean_correct": 20,
+      "mean_false_criticals": 0,
+      "mean_missed_overpricing": 0,
+      "mean_evidence_score": 100.0,
+      "unknown_handling": "2/2",
+      "mean_llm_native_items": 0,
+      "mean_llm_fallback_items": 18,
+      "mean_elapsed_sec": 19.01,
+      "mean_prompt_tokens": 0,
+      "mean_completion_tokens": 0,
+      "mean_total_tokens": 0,
+      "mean_cost_usd": 0.0
+    },
+    {
+      "setup_key": "gpt-oss-120b",
+      "model_name_version": "OpenAI GPT-OSS 120B (Groq) (`openai/gpt-oss-120b`)",
+      "runs": 1,
+      "correct_per_run": [
+        "20/20"
+      ],
+      "mean_correct": 20,
+      "mean_false_criticals": 0,
+      "mean_missed_overpricing": 0,
+      "mean_evidence_score": 100.0,
+      "unknown_handling": "2/2",
+      "mean_llm_native_items": 18,
+      "mean_llm_fallback_items": 0,
+      "mean_elapsed_sec": 489.87,
+      "mean_prompt_tokens": 47079,
+      "mean_completion_tokens": 24350,
+      "mean_total_tokens": 71429,
+      "mean_cost_usd": 0.032825
+    },
+    {
+      "setup_key": "qwen3.8-27b",
+      "model_name_version": "Alibaba Qwen 3.8 27B (Groq) (`qwen/qwen3.8-27b`)",
+      "runs": 1,
+      "correct_per_run": [
+        "20/20"
+      ],
+      "mean_correct": 20,
+      "mean_false_criticals": 0,
+      "mean_missed_overpricing": 0,
+      "mean_evidence_score": 100.0,
+      "unknown_handling": "2/2",
+      "mean_llm_native_items": 18,
+      "mean_llm_fallback_items": 0,
+      "mean_elapsed_sec": 473.5,
+      "mean_prompt_tokens": 45538,
+      "mean_completion_tokens": 10861,
+      "mean_total_tokens": 56399,
+      "mean_cost_usd": 0.079874
+    }
+  ]
+}

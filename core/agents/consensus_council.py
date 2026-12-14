@@ -249,7 +249,7 @@ class MultiAgentPriceCouncil:
             scout_msg = LLMClient.complete(
                 prompt=scout_user_prompt,
                 system_prompt=SCOUT_AGENT_PROMPT,
-                max_tokens=220,
+                max_tokens=1024,
                 temperature=0.0
             )
             if not scout_msg or len(scout_msg.strip()) < 10:
@@ -268,7 +268,7 @@ class MultiAgentPriceCouncil:
             advocate_msg = LLMClient.complete(
                 prompt=advocate_user_prompt,
                 system_prompt=ADVOCATE_AGENT_PROMPT,
-                max_tokens=240,
+                max_tokens=1024,
                 temperature=0.0
             )
             if not advocate_msg or len(advocate_msg.strip()) < 10:
@@ -289,7 +289,7 @@ class MultiAgentPriceCouncil:
             auditor_resp = LLMClient.complete(
                 prompt=auditor_user_prompt,
                 system_prompt=CHIEF_AUDITOR_PROMPT,
-                max_tokens=260,
+                max_tokens=1200,
                 temperature=0.0
             )
             if not auditor_resp:

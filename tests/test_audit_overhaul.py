@@ -709,3 +709,116 @@ def test_web_server_security_guards_and_docs_live(monkeypatch):
         json={"council_mode": "evil_mode"},
     )
     assert res_bad_mode.status_code == 400
+
+
+def test_eval_surfaced_no_heuristic_estimate_keeps_unknown_unverified(monkeypatch):
+    """Verifies resolve_semantic_category never invents 'LLM Heuristic Estimate' -> unknown stays NO_BENCHMARK."""
+    from core.llm_client import LLMClient
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: True))
+    monkeypatch.setattr(LLMClient, "generate_smart_search_queries", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(LLMClient, "resolve_semantic_category", staticmethod(lambda *a, **kw: {"normalized_category": "Scientific", "search_term": "Cryogenic Muon Chamber", "estimated_fair_price_usd": 350000.0}))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+
+    bm_unknown = MarketVerifierTool.query_benchmark(
+        "Xyzzy Proprietary Cryogenic Muon Calibration Chamber Model Q9",
+        "Custom laboratory chamber",
+        14500.0,
+        unit="each",
+        currency="USD",
+    )
+    assert bm_unknown.fair_market_unit_price == 0.0
+    assert bm_unknown.price_source.startswith("NO_BENCHMARK")
+
+
+def test_eval_surfaced_fx_bdt_to_usd_and_305m_spool_and_hdmi_guard(monkeypatch):
+    """
+    Verifies fixes for FX bidirectional conversion, 305m spool division, HDMI guard, and _build_search_query dimensions:
+    1. '24-inch IPS FHD LED Monitor' preserves '24-inch' in search query.
+    2. BDT snippet in USD tender converts BDT -> USD symmetrically (19,500 BDT -> $156.31 USD).
+    3. Cat6 305m spool priced in USD converts cleanly to per-metre ($0.54/m) when unit='m'.
+    4. Cat6 never collides with $12 HDMI cable in BENCHMARK_INDEX.
+    """
+    from core.llm_client import LLMClient
+    from config import AuditConfig
+    from unittest.mock import MagicMock, patch
+
+    assert "24-inch" in MarketVerifierTool._build_search_query("24-inch IPS FHD LED Monitor", "Display")
+    assert "20-Ton" in MarketVerifierTool._build_search_query("CIV-049 - 20-Ton Hydraulic Excavator")
+
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(AuditConfig, "SEARCH_PRIORITY", "obscura_first")
+    monkeypatch.setattr(MarketVerifierTool, "_is_obscura_online", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "_search_obscura", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(MarketVerifierTool, "_search_duckduckgo", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(MarketVerifierTool, "_search_tavily", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setattr(AuditConfig, "SERPER_API_KEY", "test-serper")
+
+    def fake_serper_post(url, headers=None, json=None, timeout=None, **kw):
+        q = ((json or {}).get("q") or "").lower()
+        resp = MagicMock()
+        resp.status_code = 200
+        if "monitor" in q:
+            resp.json.return_value = {"organic": [{"title": "24-inch Monitor BD", "snippet": "24-inch IPS FHD Monitor Dhaka distributor rate ৳19,500 BDT Tk", "link": "https://ex.com/mon"}]}
+        elif "cat6" in q:
+            resp.json.return_value = {"organic": [{"title": "Cat6 305m Spool", "snippet": "Cat6 23AWG Solid Copper Bulk Cable, 305m (1000ft) Spool Box - $165.00 wholesale", "link": "https://ex.com/cat6"}]}
+        else:
+            resp.json.return_value = {"organic": []}
+        return resp
+
+    with patch("requests.post", side_effect=fake_serper_post):
+        bm_mon = MarketVerifierTool.query_benchmark("24-inch IPS FHD LED Monitor", "Display", 850.0, unit="each", currency="USD")
+        assert 140.0 <= bm_mon.fair_market_unit_price <= 170.0
+        assert "Converted" in bm_mon.price_source
+
+        bm_cable = MarketVerifierTool.query_benchmark("Cat6 UTP Solid Copper Network Cable 23AWG", "per metre", 165.0, unit="m", currency="USD")
+        assert 0.45 <= bm_cable.fair_market_unit_price <= 0.65
+
+        # Cat6 spool with empty organic search falls back cleanly to catalog without hitting HDMI $12
+        bm_cat6_idx = MarketVerifierTool.query_benchmark("Cat6 Cable Spool", "Bulk cabling", 165.0, unit="m", currency="USD")
+        assert "hdmi" not in bm_cat6_idx.price_source.lower()
+        assert 0.45 <= bm_cat6_idx.fair_market_unit_price <= 0.65
+
+
+def test_parser_20_ton_and_orchestrator_json_and_upload_currency(monkeypatch):
+    """
+    Verifies fixes for:
+    - '20-Ton Hydraulic Excavator' never corrupted to item_id='20' in Stage 2 LLM post-processing.
+    - Orchestrator imports json cleanly when raw_text starts with JSON.
+    - upload_and_audit preserves explicit currency override for .json uploads.
+    """
+    from core.llm_client import LLMClient
+    from core.agents.auditor_orchestrator import CivicAuditOrchestrator
+    import base64, json
+    from web_server import upload_and_audit, FileUploadRequest
+
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        LLMClient,
+        "parse_messy_tender_text",
+        staticmethod(lambda *a: [
+            {"item_id": "CIV-049", "name": "20-Ton Hydraulic Excavator", "quantity": 3, "quoted_unit_price": 58000.0},
+            {"item_id": "MED-061", "name": "ICU Mechanical Ventilator", "quantity": 4, "quoted_unit_price": 41000.0},
+        ]),
+    )
+    items = ProcurementParserTool.parse_from_text("Unstructured line with 20-Ton Hydraulic Excavator")
+    assert len(items) == 2
+    assert items[0].item_id == "CIV-049"
+    assert items[0].name == "20-Ton Hydraulic Excavator"
+
+    # Orchestrator JSON string raw_text works without NameError
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(MarketVerifierTool, "get_optimized_queries", staticmethod(lambda n, *a, **kw: [n]))
+    monkeypatch.setattr(MarketVerifierTool, "_search_live_web_price", staticmethod(lambda *a, **kw: None))
+    orch = CivicAuditOrchestrator()
+    json_payload = {"items": [{"item_id": "D-1", "name": "Commercial Desktop PC Core i5", "quantity": 2, "quoted_unit_price": 780.0, "unit": "pcs"}]}
+    dossier = orch.audit_tender("T-JSON", "Test JSON", "Entity", {"raw_text": json.dumps(json_payload), "currency": "USD"})
+    assert len(dossier.findings) == 1
+
+    # upload_and_audit preserves explicit currency on .json uploads
+    b64 = base64.b64encode(json.dumps(json_payload).encode("utf-8")).decode("utf-8")
+    req = FileUploadRequest(filename="tender.json", file_base64=b64, currency="BDT", tender_id="UP-BDT")
+    resp = upload_and_audit(req)
+    assert resp.status_code == 200
+    body = json.loads(resp.body.decode("utf-8"))
+    assert body["dossier"]["currency"] == "BDT"
+
