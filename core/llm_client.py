@@ -78,7 +78,8 @@ class LLMClient:
         if groq_keys:
             key_count = len(groq_keys)
             key_suffix = f" [{key_count} Keys Pool]" if key_count > 1 else ""
-            return f"Groq (Llama-3.3 70B{key_suffix})"
+            groq_model = AuditConfig.GROQ_MODEL or "openai/gpt-oss-20b"
+            return f"Groq ({groq_model}{key_suffix})"
         if cls._is_valid_key(AuditConfig.DEEPSEEK_API_KEY):
             return "DeepSeek V3"
         if cls._is_valid_key(AuditConfig.GEMINI_API_KEY):
@@ -99,12 +100,18 @@ class LLMClient:
     # Provider 1: OpenRouter (with Automatic Free Tier Cascade)
     # =========================================================================
     @classmethod
-    def _call_openrouter(cls, prompt: str, system_instruction: str = "") -> Optional[str]:
+    def _call_openrouter(
+        cls,
+        prompt: str,
+        system_instruction: str = "",
+        max_tokens: Optional[int] = None,
+        temperature: float = 0.0,
+    ) -> Optional[str]:
         api_key = AuditConfig.OPENROUTER_API_KEY or os.getenv("OPENROUTER_API_KEY")
         if not cls._is_valid_key(api_key):
             return None
 
-        primary_model = AuditConfig.OPENROUTER_MODEL or "meta-llama/llama-3.3-70b-instruct:free"
+        primary_model = AuditConfig.OPENROUTER_MODEL or "openrouter/free"
         base_url = (AuditConfig.OPENROUTER_BASE_URL or "https://openrouter.ai/api/v1").rstrip("/") + "/chat/completions"
 
         headers = {
@@ -128,8 +135,8 @@ class LLMClient:
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt}
                 ],
-                "temperature": 0.0,
-                "max_tokens": 2048
+                "temperature": temperature,
+                "max_tokens": int(max_tokens or 2048)
             }
             try:
                 resp = requests.post(base_url, headers=headers, json=payload, timeout=8.0)
@@ -153,13 +160,20 @@ class LLMClient:
     # Provider 2: Groq (with Multi-Key Pool & Automatic Failover on Rate Limit)
     # =========================================================================
     @classmethod
-    def _call_groq(cls, prompt: str, system_instruction: str = "") -> Optional[str]:
+    def _call_groq(
+        cls,
+        prompt: str,
+        system_instruction: str = "",
+        max_tokens: Optional[int] = None,
+        temperature: float = 0.0,
+    ) -> Optional[str]:
         keys = AuditConfig.get_groq_api_keys()
         if not keys:
             return None
 
         num_keys = len(keys)
         start_index = cls._groq_active_key_index % num_keys
+        req_max_tokens = int(max_tokens or 4096)
 
         for attempt in range(num_keys):
             idx = (start_index + attempt) % num_keys
@@ -181,8 +195,8 @@ class LLMClient:
                         {"role": "system", "content": system_instruction},
                         {"role": "user", "content": prompt}
                     ],
-                    temperature=0.0,
-                    max_tokens=4096
+                    temperature=temperature,
+                    max_tokens=req_max_tokens
                 )
                 cls._groq_active_key_index = idx
                 if attempt > 0:
@@ -218,8 +232,8 @@ class LLMClient:
                             {"role": "system", "content": system_instruction},
                             {"role": "user", "content": prompt}
                         ],
-                        temperature=0.0,
-                        max_tokens=4096
+                        temperature=temperature,
+                        max_tokens=req_max_tokens
                     )
                     cls._groq_active_key_index = idx
                     return completion.choices[0].message.content
@@ -439,6 +453,16 @@ class LLMClient:
     # Universal Orchestrator Dispatch
     # =========================================================================
     @classmethod
+    def _invoke_provider(cls, call_fn, prompt: str, system_instruction: str, **kwargs) -> Optional[str]:
+        import inspect
+        try:
+            params = inspect.signature(call_fn).parameters
+            accepted = {k: v for k, v in kwargs.items() if k in params and v is not None}
+            return call_fn(prompt, system_instruction, **accepted)
+        except Exception:
+            return call_fn(prompt, system_instruction)
+
+    @classmethod
     def complete(cls, prompt: str, system_instruction: str = "", system_prompt: str = "", **kwargs) -> Optional[str]:
         system_instruction = system_prompt or system_instruction
         provider = (AuditConfig.LLM_PROVIDER or os.getenv("LLM_PROVIDER", "auto")).lower()
@@ -457,7 +481,7 @@ class LLMClient:
 
         # If a specific provider is explicitly selected, call it first
         if provider in provider_map:
-            res = provider_map[provider](prompt, system_instruction)
+            res = cls._invoke_provider(provider_map[provider], prompt, system_instruction, **kwargs)
             if res:
                 return res
 
@@ -476,7 +500,7 @@ class LLMClient:
 
         for call_fn in all_providers:
             try:
-                res = call_fn(prompt, system_instruction)
+                res = cls._invoke_provider(call_fn, prompt, system_instruction, **kwargs)
                 if res:
                     return res
             except Exception:
@@ -561,12 +585,12 @@ class LLMClient:
             "2. Bundle Rule: Evaluate complete bundles/boxes (e.g. PC+Monitor+OS, 305m Box), not partial accessories."
         )
         system_instruction = (
-            "You are a forensic procurement catalog resolution engine. Given a line item from a government tender, "
-            "identify its standard commercial product category, precise commercial search term, "
-            "and estimated fair wholesale price strictly in USD for ONE requested unit of measure.\n"
+            "You are a forensic procurement search-refinement engine. Given a line item from a government tender, "
+            "identify its standard commercial product category and a precise web search query term for ONE requested unit.\n"
             f"Active Domain Skill:\n{skill_block}\n"
+            "CRITICAL ANTI-FABRICATION RULE: NEVER estimate, invent, or output any price figures; unknown items without live search evidence must stay unverified.\n"
             "Return strictly a JSON object with keys: "
-            "'normalized_category' (str), 'search_term' (str), 'estimated_fair_price_usd' (float, per 1 unit)."
+            "'normalized_category' (str), 'search_term' (str)."
         )
 
         prompt = f"Item: {item_name}\nSpecification: {specification}\nRequested Unit: 1 {unit_label} | Tender Currency: {currency}"
