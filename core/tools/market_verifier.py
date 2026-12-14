@@ -36,85 +36,85 @@ class MarketVerifierTool:
             "keywords": ["excavator", "hydraulic excavator", "crawler excavator", "backhoe", "earthmover"],
             "base_fair_price": 52000.0,
             "range": "$42,000 - $68,000",
-            "source": "State Infrastructure Heavy Equipment Schedule (PWD SoR)",
-            "evidence": "https://pwd.gov/schedule-rates/heavy-machinery"
+            "source": "[Reference Catalog] State Infrastructure Heavy Equipment Schedule (PWD SoR)",
+            "evidence": "internal://reference-catalog/hydraulic-excavator"
         },
         "road roller": {
             "keywords": ["road roller", "tandem roller", "vibratory roller", "compactor"],
             "base_fair_price": 38000.0,
             "range": "$30,000 - $48,000",
-            "source": "Department of Transportation Machinery Schedule",
-            "evidence": "https://highways.gov/procurement/compaction-equipment"
+            "source": "[Reference Catalog] Department of Transportation Machinery Schedule",
+            "evidence": "internal://reference-catalog/road-roller"
         },
         "dump truck": {
             "keywords": ["dump truck", "tipper", "heavy tipper", "waste truck", "garbage compactor"],
             "base_fair_price": 48000.0,
             "range": "$38,000 - $62,000",
-            "source": "Municipal Fleet & Sanitation Equipment Schedule",
-            "evidence": "https://municipalprocurement.gov/fleet/dump-trucks"
+            "source": "[Reference Catalog] Municipal Fleet & Sanitation Equipment Schedule",
+            "evidence": "internal://reference-catalog/dump-truck"
         },
         "water tanker": {
             "keywords": ["water tanker", "water bowser", "water truck", "tanker truck"],
             "base_fair_price": 32000.0,
             "range": "$24,000 - $42,000",
-            "source": "Municipal Utilities & Water Supply Schedule",
-            "evidence": "https://municipalprocurement.gov/fleet/water-bowsers"
+            "source": "[Reference Catalog] Municipal Utilities & Water Supply Schedule",
+            "evidence": "internal://reference-catalog/water-tanker"
         },
         "aerial bucket truck": {
             "keywords": ["bucket truck", "aerial platform", "aerial bucket truck", "cherry picker truck", "aerial work platform truck", "insulated boom"],
             "base_fair_price": 68000.0,
             "range": "$58,000 - $82,000",
-            "source": "Municipal Utilities Fleet & Aerial Machinery Schedule",
-            "evidence": "https://municipalprocurement.gov/fleet/aerial-platforms"
+            "source": "[Reference Catalog] Municipal Utilities Fleet & Aerial Machinery Schedule",
+            "evidence": "internal://reference-catalog/aerial-bucket-truck"
         },
         "waste compactor truck": {
             "keywords": ["garbage compactor", "refuse compactor", "waste compactor truck", "waste compactor"],
             "base_fair_price": 58000.0,
             "range": "$48,000 - $70,000",
-            "source": "Municipal Sanitation Heavy Machinery Schedule",
-            "evidence": "https://municipalprocurement.gov/fleet/waste-compactors"
+            "source": "[Reference Catalog] Municipal Sanitation Heavy Machinery Schedule",
+            "evidence": "internal://reference-catalog/waste-compactor-truck"
         },
         "asphalt paver machine": {
             "keywords": ["asphalt paver", "concrete paver machine", "road paver", "paving machine", "asphalt concrete paver"],
             "base_fair_price": 82000.0,
             "range": "$70,000 - $95,000",
-            "source": "State Infrastructure Paving Machinery Schedule",
-            "evidence": "https://highways.gov/procurement/asphalt-pavers"
+            "source": "[Reference Catalog] State Infrastructure Paving Machinery Schedule",
+            "evidence": "internal://reference-catalog/asphalt-paver"
         },
         "concrete paving block": {
             "keywords": ["paving block", "concrete paving block", "precast paving block", "interlocking paver block", "footpath paver"],
             "base_fair_price": 1.75,
             "range": "$1.20 - $2.40",
-            "source": "Public Works Construction Material Schedule of Rates",
-            "evidence": "https://pwd.gov/schedule-rates/precast-concrete"
+            "source": "[Reference Catalog] Public Works Construction Material Schedule of Rates",
+            "evidence": "internal://reference-catalog/concrete-paving-block"
         },
         "construction brick": {
             "keywords": ["brick", "clay brick", "ceramic brick", "solid brick"],
             "base_fair_price": 0.25,
             "range": "$0.18 - $0.35",
-            "source": "Standard Civil Works Building Material Schedule",
-            "evidence": "https://pwd.gov/schedule-rates/masonry-materials"
+            "source": "[Reference Catalog] Standard Civil Works Building Material Schedule",
+            "evidence": "internal://reference-catalog/construction-brick"
         },
         "steel rebar": {
             "keywords": ["rebar", "steel rod", "deformed bar", "ms rod", "reinforcing steel"],
             "base_fair_price": 0.95,
             "range": "$0.80 - $1.25",
-            "source": "National Construction Steel Benchmark Index",
-            "evidence": "https://enr.com/cost-indexes/steel-rebar"
+            "source": "[Reference Catalog] National Construction Steel Benchmark Index",
+            "evidence": "internal://reference-catalog/steel-rebar"
         },
         "cement": {
             "keywords": ["portland cement", "cement bag", "structural cement"],
             "base_fair_price": 9.5,
             "range": "$8.50 - $11.00",
-            "source": "National Construction Material Cost Database",
-            "evidence": "https://enr.com/cost-indexes/cement"
+            "source": "[Reference Catalog] National Construction Material Cost Database",
+            "evidence": "internal://reference-catalog/cement"
         },
         "water treatment plant": {
             "keywords": ["ro plant", "water treatment", "filtration plant", "water treatment plant"],
             "base_fair_price": 22000.0,
             "range": "$15,000 - $32,000",
-            "source": "Municipal Water Infrastructure Index",
-            "evidence": "https://waterworks.gov/procurement/water-treatment"
+            "source": "[Reference Catalog] Municipal Water Infrastructure Index",
+            "evidence": "internal://reference-catalog/water-treatment-plant"
         },
 
         # Healthcare & Medical Equipment
@@ -122,43 +122,43 @@ class MarketVerifierTool:
             "keywords": ["ventilator", "icu ventilator", "mechanical ventilator", "icu mechanical ventilator"],
             "base_fair_price": 34000.0,
             "range": "$26,000 - $44,000",
-            "source": "Directorate General of Health Services Medical Device Index",
-            "evidence": "https://dghs.gov/medical-devices/respiratory-care"
+            "source": "[Reference Catalog] Directorate General of Health Services Medical Device Index",
+            "evidence": "internal://reference-catalog/icu-ventilator"
         },
         "ultrasound machine": {
             "keywords": ["ultrasound", "ultrasound scanner", "sonography", "doppler system"],
             "base_fair_price": 36000.0,
             "range": "$28,000 - $48,000",
-            "source": "Public Healthcare Hospital Diagnostic Equipment Schedule",
-            "evidence": "https://dghs.gov/medical-devices/imaging-ultrasound"
+            "source": "[Reference Catalog] Public Healthcare Hospital Diagnostic Equipment Schedule",
+            "evidence": "internal://reference-catalog/ultrasound-machine"
         },
         "digital x-ray": {
             "keywords": ["x-ray", "digital radiography", "x ray machine", "dr system"],
             "base_fair_price": 52000.0,
             "range": "$40,000 - $68,000",
-            "source": "National Health Diagnostic Imaging Schedule",
-            "evidence": "https://dghs.gov/medical-devices/radiology"
+            "source": "[Reference Catalog] National Health Diagnostic Imaging Schedule",
+            "evidence": "internal://reference-catalog/digital-xray"
         },
         "icu electric bed": {
             "keywords": ["hospital bed", "icu bed", "electric patient bed", "medical bed"],
             "base_fair_price": 3200.0,
             "range": "$2,200 - $4,500",
-            "source": "Hospital Infrastructure Wholesale Index",
-            "evidence": "https://gsaadvantage.gov/medical/hospital-beds"
+            "source": "[Reference Catalog] Hospital Infrastructure Wholesale Index",
+            "evidence": "internal://reference-catalog/icu-electric-bed"
         },
         "defibrillator": {
             "keywords": ["defibrillator", "aed", "biphasic defibrillator", "cardiac monitor"],
             "base_fair_price": 4800.0,
             "range": "$3,500 - $6,500",
-            "source": "Emergency Medical Equipment Federal Catalog",
-            "evidence": "https://dghs.gov/medical-devices/cardiac-care"
+            "source": "[Reference Catalog] Emergency Medical Equipment Reference Catalog",
+            "evidence": "internal://reference-catalog/defibrillator"
         },
         "patient monitor": {
             "keywords": ["patient monitor", "vital signs monitor", "multipara monitor"],
             "base_fair_price": 2400.0,
             "range": "$1,600 - $3,200",
-            "source": "Critical Care Clinical Monitoring Schedule",
-            "evidence": "https://dghs.gov/medical-devices/patient-monitoring"
+            "source": "[Reference Catalog] Critical Care Clinical Monitoring Schedule",
+            "evidence": "internal://reference-catalog/patient-monitor"
         },
 
         # Enterprise IT, Computing & Telecommunications
@@ -166,120 +166,120 @@ class MarketVerifierTool:
             "keywords": ["business laptop", "commercial laptop", "laptop", "notebook", "thinkpad", "macbook", "ultrabook"],
             "base_fair_price": 950.0,
             "range": "$750 - $1,150",
-            "source": "Commercial IT Hardware Wholesale Index 2025",
-            "evidence": "https://gsa.gov/schedule-70-it-hardware"
+            "source": "[Reference Catalog] Commercial IT Hardware Wholesale Index",
+            "evidence": "internal://reference-catalog/commercial-laptop"
         },
         "desktop": {
             "keywords": ["commercial desktop pc", "desktop pc", "commercial desktop", "desktop computer", "workstation tower", "optiplex", "tower pc"],
             "base_fair_price": 750.0,
             "range": "$600 - $900",
-            "source": "State IT Framework Wholesale Pricing",
-            "evidence": "https://procurement.gov/tech-schedules/desktop"
+            "source": "[Reference Catalog] State IT Framework Wholesale Pricing",
+            "evidence": "internal://reference-catalog/commercial-desktop"
         },
         "enterprise server": {
             "keywords": ["rack server", "poweredge", "proliant", "enterprise server", "server 2u"],
             "base_fair_price": 4600.0,
             "range": "$3,500 - $6,200",
-            "source": "Enterprise Server Master Supply Schedule",
-            "evidence": "https://gsa.gov/schedule-70/servers"
+            "source": "[Reference Catalog] Enterprise Server Master Supply Schedule",
+            "evidence": "internal://reference-catalog/enterprise-server"
         },
         "enterprise firewall": {
             "keywords": ["firewall", "fortigate", "palo alto", "security appliance", "next-gen firewall"],
             "base_fair_price": 4200.0,
             "range": "$3,000 - $5,800",
-            "source": "Cybersecurity & Infrastructure Wholesale Schedule",
-            "evidence": "https://cisco.com/c/en/us/products/security/pricing"
+            "source": "[Reference Catalog] Cybersecurity & Infrastructure Wholesale Schedule",
+            "evidence": "internal://reference-catalog/enterprise-firewall"
         },
         "network switch": {
             "keywords": ["network switch", "cisco switch", "gigabit switch", "24-port switch", "48-port switch"],
             "base_fair_price": 1100.0,
             "range": "$900 - $1,350",
-            "source": "Enterprise Networking Standard Pricing Index",
-            "evidence": "https://cisco.com/c/en/us/products/switches/pricing"
+            "source": "[Reference Catalog] Enterprise Networking Standard Pricing Index",
+            "evidence": "internal://reference-catalog/network-switch"
         },
         "cat6 cable spool": {
             "keywords": ["cat6 spool", "cable spool", "network cable spool", "cat6 305m", "305m", "305 meter", "cat6 box", "cat6 cable box", "utp cable box", "spool 305m", "spool (305m)", "utp cable 305m", "305m spool", "cat6 roll", "cat6 drum"],
             "base_fair_price": 165.0,
             "range": "$130 - $210 (305m Drum Spool)",
-            "source": "Industrial IT Structured Cabling Wholesale Schedule (305m Spool Roll)",
-            "evidence": "https://anixter.com/structured-cabling/cat6-bulk-spools"
+            "source": "[Reference Catalog] Industrial IT Structured Cabling Wholesale Schedule (305m Spool Roll)",
+            "evidence": "internal://reference-catalog/cat6-cable-spool"
         },
         "patch cord": {
             "keywords": ["cat6 utp patch cord", "cat6 patch cord", "utp patch cord", "patch cord 2 meter", "patch cord 2m", "patch cord", "rj45 patch", "lan patch cord", "patch cable 1m", "patch cable 2m", "patch cable 3m", "patch cable"],
             "base_fair_price": 3.50,
             "range": "$2.00 - $6.50",
-            "source": "Industrial IT Cabling Wholesale Master Index",
-            "evidence": "https://anixter.com/cable-infrastructure/patch-cables"
+            "source": "[Reference Catalog] Industrial IT Cabling Wholesale Master Index",
+            "evidence": "internal://reference-catalog/cat6-patch-cord"
         },
         "optical mouse": {
             "keywords": ["wired optical usb mouse", "optical usb mouse", "wired optical mouse", "usb mouse", "optical mouse", "wired mouse", "computer mouse"],
             "base_fair_price": 4.50,
             "range": "$2.50 - $8.00",
-            "source": "Commercial IT Peripherals Wholesale Schedule",
-            "evidence": "https://gsaadvantage.gov/it/peripherals/mice"
+            "source": "[Reference Catalog] Commercial IT Peripherals Wholesale Schedule",
+            "evidence": "internal://reference-catalog/optical-mouse"
         },
         "heavy duty photocopier": {
             "keywords": ["heavy duty a3 monochrome laser multifunction photocopier", "laser multifunction photocopier", "monochrome laser multifunction photocopier", "a3 monochrome laser photocopier", "a3 photocopier", "heavy duty photocopier", "photocopier", "copier"],
             "base_fair_price": 2400.0,
             "range": "$1,800 - $3,500",
-            "source": "Commercial Office Equipment & Digital Copier Master Schedule",
-            "evidence": "https://gsa.gov/schedule-36/copiers"
+            "source": "[Reference Catalog] Commercial Office Equipment & Digital Copier Master Schedule",
+            "evidence": "internal://reference-catalog/photocopier"
         },
         "interactive smart board": {
             "keywords": ["interactive flat panel smart board", "interactive flat panel", "flat panel smart board", "smart board", "interactive panel", "interactive display", "smart board wall mount"],
             "base_fair_price": 2400.0,
             "range": "$1,800 - $3,200",
-            "source": "Educational & Enterprise AV Smart Display Framework",
-            "evidence": "https://gsaadvantage.gov/av/interactive-boards"
+            "source": "[Reference Catalog] Educational & Enterprise AV Smart Display Framework",
+            "evidence": "internal://reference-catalog/interactive-smart-board"
         },
         "optical fiber cable": {
             "keywords": ["optical fiber", "fiber optic cable", "armored fiber", "sm fiber", "fiber cable 1km"],
             "base_fair_price": 950.0,
             "range": "$750 - $1,250 (1km spool)",
-            "source": "Telecommunications Fiber Infrastructure Schedule (1km Roll)",
-            "evidence": "https://anixter.com/fiber-optic-cabling"
+            "source": "[Reference Catalog] Telecommunications Fiber Infrastructure Schedule (1km Roll)",
+            "evidence": "internal://reference-catalog/optical-fiber-cable"
         },
         "online smart ups": {
             "keywords": ["smart ups", "online ups", "ups 3kva", "ups 2kva", "pure sine wave ups", "online smart ups"],
             "base_fair_price": 980.0,
             "range": "$800 - $1,250",
-            "source": "Commercial Power Protection & Enterprise UPS Schedule",
-            "evidence": "https://apc.com/procurement/smart-ups"
+            "source": "[Reference Catalog] Commercial Power Protection & Enterprise UPS Schedule",
+            "evidence": "internal://reference-catalog/online-smart-ups"
         },
         "monitor": {
             "keywords": ["monitor", "display 27", "display 24", "led screen"],
             "base_fair_price": 180.0,
             "range": "$140 - $220",
-            "source": "Global E-Procurement Hardware Index",
-            "evidence": "https://techdata.com/wholesale/displays"
+            "source": "[Reference Catalog] Global E-Procurement Hardware Index",
+            "evidence": "internal://reference-catalog/display-monitor"
         },
         "printer": {
             "keywords": ["printer", "multifunction printer", "laser printer", "photocopier"],
             "base_fair_price": 550.0,
             "range": "$420 - $680",
-            "source": "Commercial Office Equipment Schedule",
-            "evidence": "https://gsa.gov/schedule-36-office-machines"
+            "source": "[Reference Catalog] Commercial Office Equipment Schedule",
+            "evidence": "internal://reference-catalog/printer"
         },
         "security camera": {
             "keywords": ["cctv", "security camera", "ip camera", "surveillance camera", "dome camera", "ptz"],
             "base_fair_price": 140.0,
             "range": "$110 - $180",
-            "source": "Security Systems & Surveillance Benchmark Index",
-            "evidence": "https://securityindustry.org/benchmark-pricing"
+            "source": "[Reference Catalog] Security Systems & Surveillance Benchmark Index",
+            "evidence": "internal://reference-catalog/security-camera"
         },
         "diesel generator": {
             "keywords": ["generator", "diesel generator", "backup generator", "50kva", "100kva"],
             "base_fair_price": 8500.0,
             "range": "$7,500 - $9,500",
-            "source": "Municipal Infrastructure Power & Energy Index",
-            "evidence": "https://cummins.com/powergeneration/wholesale"
+            "source": "[Reference Catalog] Municipal Infrastructure Power & Energy Index",
+            "evidence": "internal://reference-catalog/diesel-generator"
         },
         "led street light": {
             "keywords": ["street light", "led luminaire", "solar street light", "street lamp"],
             "base_fair_price": 95.0,
             "range": "$75 - $120",
-            "source": "Municipal Energy Efficiency Lighting Schedule",
-            "evidence": "https://energy.gov/eere/ssl/street-lighting"
+            "source": "[Reference Catalog] Municipal Energy Efficiency Lighting Schedule",
+            "evidence": "internal://reference-catalog/led-street-light"
         },
 
         # Furniture & Office Facilities
@@ -287,29 +287,29 @@ class MarketVerifierTool:
             "keywords": ["chair", "ergonomic chair", "office chair", "executive chair", "mesh chair", "swivel chair"],
             "base_fair_price": 150.0,
             "range": "$110 - $190",
-            "source": "Federal Supply Schedule 71 - Furniture",
-            "evidence": "https://gsaadvantage.gov/furniture/seating"
+            "source": "[Reference Catalog] Commercial Office Seating Benchmark Schedule",
+            "evidence": "internal://reference-catalog/office-chair"
         },
         "conference table": {
             "keywords": ["conference table", "meeting table", "boardroom table"],
             "base_fair_price": 600.0,
             "range": "$450 - $750",
-            "source": "Public Works Furniture Master Schedule",
-            "evidence": "https://stateprocurement.org/furniture/tables"
+            "source": "[Reference Catalog] Public Works Furniture Master Schedule",
+            "evidence": "internal://reference-catalog/conference-table"
         },
         "air conditioner": {
             "keywords": ["air conditioner", "split ac", "2 ton ac", "inverter ac"],
             "base_fair_price": 880.0,
             "range": "$700 - $1,150",
-            "source": "Government Commercial HVAC Master Schedule",
-            "evidence": "https://gsa.gov/schedule-56-hvac"
+            "source": "[Reference Catalog] Government Commercial HVAC Master Schedule",
+            "evidence": "internal://reference-catalog/air-conditioner"
         },
         "hdmi cable": {
             "keywords": ["hdmi cable", "display cable", "cat6", "cable spool"],
             "base_fair_price": 12.0,
             "range": "$8 - $16",
-            "source": "Industrial Electrical Wholesale Master Catalog",
-            "evidence": "https://anixter.com/cable-infrastructure"
+            "source": "[Reference Catalog] Industrial Electrical Wholesale Master Catalog",
+            "evidence": "internal://reference-catalog/hdmi-cable"
         }
     }
 
@@ -1064,7 +1064,7 @@ class MarketVerifierTool:
                     fair_market_unit_price=round(fair_bdt, 2),
                     price_source=f"PWD SoR 2022 ({cat_label}) {sor_match['code']} [{sor_match.get('zone_label', active_zone)}]",
                     confidence_score=min(0.98, max(0.80, float(sor_match.get("score", 0.90)))),
-                    evidence_url="https://pwd.gov.bd/schedule-of-rates",
+                    evidence_url="https://pwd.gov.bd/",
                     historical_benchmark_range=sor_match.get("evidence", "PWD SoR 2022")[:180],
                 )
 
@@ -1179,20 +1179,20 @@ class MarketVerifierTool:
                     est_cur = str(semantic_meta.get("currency") or "USD").upper()
                     if is_bdt and est_cur == "USD":
                         fair_out = round(est_val * fx, 2)
-                        src = f"AI Live Catalog Estimation [Converted @ ৳{fx}/USD]"
+                        src = f"LLM Heuristic Estimate [Converted @ ৳{fx}/USD]"
                     elif (not is_bdt) and est_cur == "BDT":
                         fair_out = round(est_val / fx, 2)
-                        src = f"AI Live Catalog Estimation [Converted @ ৳{fx}/USD]"
+                        src = f"LLM Heuristic Estimate [Converted @ ৳{fx}/USD]"
                     else:
                         fair_out = round(est_val, 2)
-                        src = "AI Live Catalog Estimation"
+                        src = "LLM Heuristic Estimate (Unverified Live Source)"
                     return MarketBenchmark(
                         item_name=item_name,
                         fair_market_unit_price=fair_out,
                         price_source=src,
-                        confidence_score=0.86,
-                        evidence_url="https://civicaudit.ai/llm-resolver",
-                        historical_benchmark_range="LLM Market Resolution"
+                        confidence_score=0.65,
+                        evidence_url="",
+                        historical_benchmark_range="LLM Heuristic Estimate"
                     )
 
         # 4. Honest NO_BENCHMARK (Never invent a fake quoted * 0.85 floor)
