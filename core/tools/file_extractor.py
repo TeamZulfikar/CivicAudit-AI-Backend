@@ -89,61 +89,120 @@ class FileExtractor:
     @classmethod
     def extract_from_excel(cls, file_bytes: bytes) -> str:
         """
-        Extracts rows and text from an Excel .xlsx workbook.
-        Uses pure-Python zipfile + XML extraction (zero-dependency).
+        Extracts rows and text from all worksheets of an Excel .xlsx workbook.
+        Preserves column positions, inline strings, rich shared strings, and CSV quoting.
         """
-        # Try pandas with openpyxl first if installed
+        import csv
+        import re
+
+        # Try pandas with openpyxl first if installed (read all sheets)
         try:
             import pandas as pd
-            df = pd.read_excel(io.BytesIO(file_bytes))
-            csv_str = df.to_csv(index=False)
-            if len(csv_str) > 20:
-                return csv_str
+            sheets_dict = pd.read_excel(io.BytesIO(file_bytes), sheet_name=None)
+            parts = []
+            for _sheet_name, df in sheets_dict.items():
+                if df is not None and not df.empty:
+                    csv_str = df.to_csv(index=False).strip()
+                    if len(csv_str) > 10:
+                        parts.append(csv_str)
+            combined = "\n".join(parts)
+            if len(combined) > 20:
+                return combined
         except Exception:
             pass
+
+        def _col_ref_to_idx(ref: str) -> int:
+            m = re.match(r'^([A-Za-z]+)', ref or "")
+            if not m:
+                return -1
+            idx = 0
+            for ch in m.group(1).upper():
+                idx = idx * 26 + (ord(ch) - ord('A') + 1)
+            return idx - 1
 
         # Native zipfile + XML extraction for .xlsx
         try:
             with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
-                # Read shared strings
+                # Read shared strings (one entry per <si>, concatenating rich-text runs)
                 shared_strings = []
                 if "xl/sharedStrings.xml" in z.namelist():
                     tree = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                    has_si = False
                     for elem in tree.iter():
-                        if elem.tag.endswith('}t') or elem.tag == 't':
-                            shared_strings.append(elem.text or "")
+                        if elem.tag.endswith('}si') or elem.tag == 'si':
+                            has_si = True
+                            text_parts = [
+                                t.text or ""
+                                for t in elem.iter()
+                                if t.tag.endswith('}t') or t.tag == 't'
+                            ]
+                            shared_strings.append("".join(text_parts))
+                    if not has_si:
+                        for elem in tree.iter():
+                            if elem.tag.endswith('}t') or elem.tag == 't':
+                                shared_strings.append(elem.text or "")
 
-                # Read worksheet (sheet1.xml or any sheet)
-                sheet_names = [s for s in z.namelist() if "worksheets/sheet" in s]
-                rows_text = []
-                if sheet_names:
-                    sheet_xml = z.read(sheet_names[0])
+                # Sort worksheet XML paths naturally (sheet1.xml, sheet2.xml, ..., sheet10.xml)
+                def _sheet_sort_key(path: str):
+                    m = re.search(r'sheet(\d+)\.xml$', path)
+                    return (0, int(m.group(1)), path) if m else (1, 0, path)
+
+                sheet_names = sorted(
+                    [s for s in z.namelist() if "worksheets/sheet" in s and s.endswith(".xml")],
+                    key=_sheet_sort_key,
+                )
+
+                buf = io.StringIO()
+                writer = csv.writer(buf, lineterminator="\n")
+
+                for sheet_path in sheet_names:
+                    sheet_xml = z.read(sheet_path)
                     tree = ET.fromstring(sheet_xml)
-                    
-                    for row in tree.iter():
-                        if row.tag.endswith('}row') or row.tag == 'row':
-                            row_cells = []
-                            for c in row.iter():
-                                if c.tag.endswith('}c') or c.tag == 'c':
-                                    cell_type = c.get("t")
-                                    val = ""
-                                    for child in c:
-                                        if child.tag.endswith('}v') or child.tag == 'v':
-                                            val = child.text or ""
-                                            break
-                                    
-                                    if cell_type == "s" and val.isdigit():
-                                        idx = int(val)
-                                        if idx < len(shared_strings):
-                                            val = shared_strings[idx]
-                                    
-                                    if val and val.strip():
-                                        row_cells.append(str(val).strip())
-                            
-                            if len(row_cells) >= 2:
-                                rows_text.append(", ".join(row_cells))
 
-                return "\n".join(rows_text)
+                    for row in tree.iter():
+                        if not (row.tag.endswith('}row') or row.tag == 'row'):
+                            continue
+                        row_cells_map = {}
+                        fallback_col = 0
+                        max_col = -1
+
+                        for c in row:
+                            if not (c.tag.endswith('}c') or c.tag == 'c'):
+                                continue
+                            col_idx = _col_ref_to_idx(c.get("r", ""))
+                            if col_idx < 0:
+                                col_idx = fallback_col
+                            fallback_col = col_idx + 1
+
+                            cell_type = c.get("t")
+                            val = ""
+                            if cell_type == "inlineStr":
+                                val = "".join(
+                                    t.text or ""
+                                    for t in c.iter()
+                                    if t.tag.endswith('}t') or t.tag == 't'
+                                )
+                            else:
+                                for child in c:
+                                    if child.tag.endswith('}v') or child.tag == 'v':
+                                        val = child.text or ""
+                                        break
+                                if cell_type == "s" and val.isdigit():
+                                    idx = int(val)
+                                    if idx < len(shared_strings):
+                                        val = shared_strings[idx]
+
+                            cleaned = str(val).strip() if val is not None else ""
+                            if cleaned:
+                                row_cells_map[col_idx] = cleaned
+                                if col_idx > max_col:
+                                    max_col = col_idx
+
+                        if len(row_cells_map) >= 2 and max_col >= 0:
+                            dense_row = [row_cells_map.get(i, "") for i in range(max_col + 1)]
+                            writer.writerow(dense_row)
+
+                return buf.getvalue().strip()
         except Exception as e:
             logger.warning(f"Native XLSX extraction error: {e}")
             return ""

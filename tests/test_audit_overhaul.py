@@ -822,3 +822,171 @@ def test_parser_20_ton_and_orchestrator_json_and_upload_currency(monkeypatch):
     body = json.loads(resp.body.decode("utf-8"))
     assert body["dossier"]["currency"] == "BDT"
 
+
+def test_csv_unquoted_three_digit_lakh_and_bengali_headers():
+    """
+    Verifies CSV parsing preserves column-delimiting commas on unquoted 3-digit columns,
+    handles quoted South-Asian lakh/crore numbers, and recognizes Bengali BoQ headers & digits.
+    """
+    csv_unquoted = (
+        "Item Description,Quantity,Unit Rate,Total Amount\n"
+        "Optical Mouse,10,500,5000\n"
+        "Cat6 Cable,25,150,3750\n"
+    )
+    items_u = ProcurementParserTool.parse_from_csv(csv_unquoted)
+    assert len(items_u) == 2
+    assert items_u[0].quantity == 10.0 and items_u[0].quoted_unit_price == 500.0 and items_u[0].quoted_total_price == 5000.0
+    assert items_u[1].quantity == 25.0 and items_u[1].quoted_unit_price == 150.0 and items_u[1].quoted_total_price == 3750.0
+
+    csv_lakh = 'Item Description,Quantity,Unit Rate,Total Amount\n"Excavator","2","1,50,000.00","3,00,000.00"\n'
+    items_l = ProcurementParserTool.parse_from_csv(csv_lakh)
+    assert len(items_l) == 1
+    assert items_l[0].quoted_unit_price == 150000.0 and items_l[0].quoted_total_price == 300000.0
+
+    csv_bn = "ক্রমিক নং,মালামালের বিবরণ,একক,পরিমাণ,একক দর,মোট মূল্য\n১,১২ মিমি এমএস রড,কেজি,১০০,৯৫,৯৫০০\n"
+    items_bn = ProcurementParserTool.parse_from_csv(csv_bn)
+    assert len(items_bn) == 1
+    assert items_bn[0].name == "১২ মিমি এমএস রড"
+    assert items_bn[0].unit == "কেজি"
+    assert items_bn[0].quantity == 100.0
+    assert items_bn[0].quoted_unit_price == 95.0
+
+
+def test_excel_multisheet_inlinestr_rich_shared_and_sparse_columns():
+    """
+    Verifies FileExtractor.extract_from_excel extracts Sheet 2+ after cover sheets,
+    reads inlineStr and rich shared strings (<si><r><t>), preserves column positions across empty cells,
+    and quotes descriptions containing commas via csv.writer.
+    """
+    import io, zipfile
+    from core.tools.file_extractor import FileExtractor
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(
+            "xl/sharedStrings.xml",
+            '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<si><r><t>Mass concrete (1:2:4), </t></r><r><t>brick chips, sand F.M. 1.2</t></r></si>'
+            "</sst>",
+        )
+        z.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row><c r="A1" t="inlineStr"><is><t>Cover Page</t></is></c><c r="B1" t="inlineStr"><is><t>Tender 2026</t></is></c></row>'
+            "</sheetData></worksheet>",
+        )
+        z.writestr(
+            "xl/worksheets/sheet2.xml",
+            '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row><c r="A1" t="inlineStr"><is><t>SL</t></is></c><c r="B1" t="inlineStr"><is><t>Description</t></is></c>'
+            '<c r="C1" t="inlineStr"><is><t>Unit</t></is></c><c r="D1" t="inlineStr"><is><t>Qty</t></is></c>'
+            '<c r="E1" t="inlineStr"><is><t>Rate</t></is></c><c r="F1" t="inlineStr"><is><t>Total</t></is></c></row>'
+            '<row><c r="A2" t="inlineStr"><is><t>1</t></is></c><c r="B2" t="s"><v>0</v></c>'
+            '<c r="C2" t="inlineStr"><is><t>Cum</t></is></c><c r="D2"><v>15</v></c><c r="E2"><v>7420</v></c><c r="F2"><v>111300</v></c></row>'
+            '<row><c r="A3" t="inlineStr"><is><t>2</t></is></c><c r="B3" t="inlineStr"><is><t>Cement bag</t></is></c>'
+            '<c r="D3"><v>50</v></c><c r="E3"><v>540</v></c><c r="F3"><v>27000</v></c></row>'
+            "</sheetData></worksheet>",
+        )
+    xlsx_text = FileExtractor.extract_from_excel(buf.getvalue())
+    items = ProcurementParserTool.parse_from_csv(xlsx_text)
+    assert len(items) == 2
+    assert items[0].name == "Mass concrete (1:2:4), brick chips, sand F.M. 1.2"
+    assert items[0].unit == "Cum"
+    assert items[0].quantity == 15.0 and items[0].quoted_unit_price == 7420.0
+    assert items[1].quantity == 50.0 and items[1].quoted_unit_price == 540.0
+
+
+def test_query_builder_strips_supply_boilerplates_and_keeps_civil_ratios():
+    """
+    Verifies _build_search_query strips multi-word tender verb phrases ('Supply, fitting and fixing of')
+    while preserving essential civil concrete/mortar mix ratios like (1:4) and (1:2:4).
+    """
+    q1 = MarketVerifierTool._build_search_query("Supply, fitting and fixing of 12 mm cement plaster (1:4) on brick wall")
+    assert "supply" not in q1.lower() and "fitting" not in q1.lower()
+    assert "(1:4)" in q1 and "cement plaster" in q1.lower()
+
+    q2 = MarketVerifierTool._build_search_query("Providing and placing Mass concrete (1:2:4) in foundation")
+    assert "providing" not in q2.lower()
+    assert "(1:2:4)" in q2 and "Mass concrete" in q2
+
+
+def test_obscura_fallback_fx_unit_and_auditor_dossier_warnings(monkeypatch):
+    """
+    Verifies Obscura non-LLM DOM extraction routes through unit/FX-aware _evaluate_search_snippets,
+    AnomalyEngine notes abnormally low bids (<= -50%), and DossierGenerator flags math mismatches & mixed currencies.
+    """
+    from types import SimpleNamespace
+    from core.llm_client import LLMClient
+    from core.tools.anomaly_engine import AnomalyEngineTool
+    from core.tools.dossier_generator import DossierGeneratorTool
+
+    # 1. Mock Playwright sync_playwright for Obscura offline-LLM deterministic 305m Cat6 spool test
+    class FakePage:
+        def goto(self, url, **kw):
+            self.url = url
+
+        def wait_for_selector(self, *a, **kw):
+            pass
+
+        def wait_for_timeout(self, *a, **kw):
+            pass
+
+        def evaluate(self, js):
+            if "resolveUrl" in js:
+                return [{"url": "https://vendor.example/cat6", "title": "Cat6 305m Box", "snippet": "Cat6 UTP 305m spool box $165.00 wholesale"}]
+            if "scrollBy" in js:
+                return None
+            return {"title": "Cat6 305m Box", "body": "Cat6 Solid Copper 305m (1000ft) Box - $165.00 unit wholesale"}
+
+        def close(self):
+            pass
+
+    class FakeContext:
+        def new_page(self):
+            return FakePage()
+
+    class FakeBrowser:
+        contexts = [FakeContext()]
+
+    class FakePlaywrightCM:
+        def __enter__(self):
+            return SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda *a, **kw: FakeBrowser()))
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(MarketVerifierTool, "_is_obscura_online", staticmethod(lambda: True))
+    monkeypatch.setattr(LLMClient, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", lambda: FakePlaywrightCM())
+
+    res = MarketVerifierTool._search_obscura("Cat6 Cable", 0.60, unit="m", currency="USD")
+    assert res is not None
+    assert 0.45 <= res["fair_price"] <= 0.65
+    assert "Obscura Deep Browser" in res["source"]
+
+    # 2. Auditor safeguards: abnormally low bid note + math mismatch + mixed currency warnings
+    item_low = ProcurementLineItem(
+        item_id="1", name="MS Rod", specification="Grade 500", category="Civil",
+        quantity=10, quoted_unit_price=20.0, quoted_total_price=200.0, unit="kg", currency="BDT"
+    )
+    f_low = AnomalyEngineTool.evaluate_item(
+        item_low, MarketBenchmark(item_name="MS Rod", fair_market_unit_price=100.0, currency="BDT", price_source="PWD SoR 2022"),
+        consensus_price=100.0,
+    )
+    assert f_low.risk_level == "NORMAL"
+    assert "Abnormally low bid" in f_low.audit_notes
+
+    item_usd = ProcurementLineItem(
+        item_id="2", name="Optical Mouse", specification="USB", category="IT",
+        quantity=10, quoted_unit_price=50.0, quoted_total_price=999.0, unit="pcs", currency="USD"
+    )
+    f_usd = AnomalyEngineTool.evaluate_item(
+        item_usd, MarketBenchmark(item_name="Optical Mouse", fair_market_unit_price=50.0, currency="USD", price_source="Obscura Deep Browser"),
+        consensus_price=50.0,
+    )
+    dos = DossierGeneratorTool.compile_dossier("T-AUD", "Audit Warnings", "Entity", [f_low, f_usd], currency="BDT")
+    assert any("BOQ Arithmetic Integrity Warning" in v for v in dos.legal_statutory_violations)
+    assert any("Mixed-Currency Docket Warning" in v for v in dos.legal_statutory_violations)
+    assert "arithmetic mismatches" in dos.executive_summary
+
+

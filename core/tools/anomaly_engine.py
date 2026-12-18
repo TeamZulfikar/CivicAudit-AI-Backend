@@ -85,6 +85,8 @@ class AnomalyEngineTool:
         else:
             risk_level = "NORMAL"
             audit_notes = f"Compliant: Pricing is within statutory public procurement tolerance ({gouging_pct:+.1f}% vs consensus ceiling)."
+            if gouging_pct <= -50.0 and fair_unit > 0:
+                audit_notes += " [Notice: Abnormally low bid (>50% below benchmark); verify specs/front-loading.]"
 
         tier = AnomalyEngineTool._classify_evidence_tier(benchmark.price_source)
         src_clean = benchmark.price_source
