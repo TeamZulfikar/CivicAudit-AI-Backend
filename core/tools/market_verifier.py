@@ -359,14 +359,27 @@ class MarketVerifierTool:
             ).strip()
             name = re.sub(r'^(Item\s*\d+|Line\s*\d+|No\.?\s*\d+)\s*[:\-]?\s*', '', name, flags=re.IGNORECASE).strip()
 
-        # Strip parenthetical descriptions from name (e.g. "(16GB RAM, 512GB NVMe SSD, 14-inch FHD)")
-        name_no_parens = re.sub(r'\(.*?\)', '', name).strip()
+        # Strip non-ratio parenthetical descriptions (e.g. "(16GB RAM, ...)") while keeping mix ratios like (1:2:4) or (1:4)
+        name_no_parens = re.sub(
+            r'\((?!\s*\d+(?:\.\d+)?(?:\s*:\s*\d+(?:\.\d+)?)+\s*\))[^)]*\)',
+            '',
+            name,
+        ).strip()
         if len(name_no_parens) > 4:
             name = name_no_parens
 
+        # Strip tender boilerplate verb phrases ("Supply, fitting and fixing of", "Providing and fixing", etc.)
+        tender_boilerplates = (
+            r'\b(?:supply(?:ing)?|provid(?:ing|e))'
+            r'(?:\s*,?\s*(?:and|&)?\s*(?:fitting|fixing|installation|commissioning|testing|erection|laying|placing|carrying|finishing|delivery))*\s*(?:of\b)?'
+        )
+        cleaned_t = re.sub(tender_boilerplates, '', name, flags=re.IGNORECASE).strip(" ,;-&")
+        if len(cleaned_t) > 4:
+            name = cleaned_t
+
         # Strip commercial marketing buzzwords & tender filler words
-        marketing_fillers = r'\b(commercial|heavy duty|factory molded|standard|enterprise grade|high quality|genuine|original|brand new|procurement grade|supply of|providing and fixing|turnkey basis)\b'
-        cleaned_name = re.sub(marketing_fillers, '', name, flags=re.IGNORECASE).strip()
+        marketing_fillers = r'\b(commercial|heavy duty|factory molded|standard|enterprise grade|high quality|genuine|original|brand new|procurement grade|turnkey basis)\b'
+        cleaned_name = re.sub(marketing_fillers, '', name, flags=re.IGNORECASE).strip(" ,;-&")
         if len(cleaned_name) > 4:
             name = cleaned_name
 
@@ -382,8 +395,13 @@ class MarketVerifierTool:
         ]
         clean_spec = ""
         if spec and spec.lower() not in generic_markers and len(spec) > 3:
-            spec_clean = re.sub(r'\(.*?\)', '', spec).strip()
-            spec_clean = re.sub(marketing_fillers, '', spec_clean, flags=re.IGNORECASE).strip()
+            spec_clean = re.sub(
+                r'\((?!\s*\d+(?:\.\d+)?(?:\s*:\s*\d+(?:\.\d+)?)+\s*\))[^)]*\)',
+                '',
+                spec,
+            ).strip()
+            spec_clean = re.sub(tender_boilerplates, '', spec_clean, flags=re.IGNORECASE).strip(" ,;-&")
+            spec_clean = re.sub(marketing_fillers, '', spec_clean, flags=re.IGNORECASE).strip(" ,;-&")
             raw_desc = re.sub(r'[\r\n\t]+', ' ', spec_clean)[:50].strip()
             if " " in raw_desc and len(spec_clean) > 50:
                 clean_spec = raw_desc.rsplit(" ", 1)[0].strip()
@@ -928,34 +946,77 @@ class MarketVerifierTool:
                     page = context.new_page()
                     try:
                         page.goto(s_url, wait_until="domcontentloaded", timeout=7000)
+                        try:
+                            page.wait_for_selector("li.b_algo, .result, .anomaly-modal__title", state="attached", timeout=2000)
+                        except Exception:
+                            pass
                         page.evaluate("window.scrollBy(0, 500)")
                         page.wait_for_timeout(200)
                         extracted = page.evaluate("""() => {
+                            const bodyText = document.body?.innerText || '';
+                            if (document.querySelector('.anomaly-modal') || bodyText.includes('bots use DuckDuckGo')) {
+                                return [];
+                            }
+                            function resolveUrl(rawHref) {
+                                try {
+                                    const u = new URL(rawHref);
+                                    if (u.hostname.endsWith('bing.com') && u.pathname.startsWith('/ck/')) {
+                                        let enc = u.searchParams.get('u') || '';
+                                        if (enc.startsWith('a1')) {
+                                            enc = enc.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+                                            while (enc.length % 4) enc += '=';
+                                            const decoded = atob(enc);
+                                            if (decoded.startsWith('http://') || decoded.startsWith('https://')) {
+                                                return decoded;
+                                            }
+                                        }
+                                        return '';
+                                    }
+                                } catch (e) {}
+                                return rawHref;
+                            }
                             const items = [];
-                            const links = document.querySelectorAll('a[href]');
+                            const bingCards = document.querySelectorAll('li.b_algo');
+                            if (bingCards.length > 0) {
+                                for (const card of bingCards) {
+                                    const cs = window.getComputedStyle(card);
+                                    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
+                                        continue;
+                                    }
+                                    const a = card.querySelector('h2 a[href]');
+                                    const title = (card.querySelector('h2')?.innerText || a?.innerText || '').trim();
+                                    const resolved = a ? resolveUrl(a.href || '') : '';
+                                    const snippet = (card.querySelector('.b_caption p, .b_snippet')?.innerText || card.innerText || '').replace(/\\s+/g, ' ').trim();
+                                    if (title.length > 4 && snippet.length > 10) {
+                                        items.push({ url: resolved, title: title.slice(0, 140), snippet: snippet.slice(0, 500) });
+                                    }
+                                }
+                                return items.slice(0, 10);
+                            }
+                            const links = document.querySelectorAll('.result a.result__a[href], a[href]');
                             for (const a of links) {
-                                const href = a.href || '';
+                                const href = resolveUrl(a.href || '');
                                 const text = (a.innerText || '').trim();
-                                if (!href.startsWith('http') || href.includes('duckduckgo.com') || href.includes('bing.com') || href.includes('microsoft.com')) continue;
+                                if (!href || !href.startsWith('http') || href.includes('duckduckgo.com') || href.includes('bing.com') || href.includes('microsoft.com')) continue;
                                 if (href.toLowerCase().endsWith('.pdf')) continue;
-                                const parentText = (a.closest('.result, .b_algo, li, div')?.innerText || text).trim();
+                                const parentText = (a.closest('.result, li, div')?.innerText || text).replace(/\\s+/g, ' ').trim();
                                 if (text.length > 8) {
-                                    items.push({ url: href, title: text.slice(0, 140), snippet: parentText.slice(0, 400) });
+                                    items.push({ url: href, title: text.slice(0, 140), snippet: parentText.slice(0, 450) });
                                 }
                             }
-                            return items.slice(0, 12);
+                            return items.slice(0, 10);
                         }""")
                         if extracted:
                             for it in extracted:
                                 u = it.get("url", "")
-                                if u and u not in candidate_links:
+                                if u and u.startswith("http") and u not in candidate_links:
                                     candidate_links.append(u)
                                 visited_evidence.append({
                                     "title": it.get("title", "Search Result"),
-                                    "url": u,
+                                    "url": u or s_url,
                                     "body": it.get("snippet", ""),
                                 })
-                            if candidate_links:
+                            if visited_evidence:
                                 break
                     except Exception:
                         pass
@@ -978,6 +1039,15 @@ class MarketVerifierTool:
                             return { title: (h1 || title).slice(0, 160), body: body.slice(0, 2200) };
                         }""")
                         if page_data and page_data.get("body"):
+                            body_low = (page_data.get("body") or "").lower()
+                            title_low = (page_data.get("title") or "").lower()
+                            if any(gate in body_low or gate in title_low for gate in (
+                                "just a moment",
+                                "performing security verification",
+                                "verify you are human",
+                                "attention required! | cloudflare",
+                            )):
+                                continue
                             sites_scrolled += 1
                             visited_evidence.insert(0, {
                                 "title": page_data.get("title") or target_url,
@@ -992,57 +1062,31 @@ class MarketVerifierTool:
                 if not visited_evidence:
                     return None
 
-                quoted_in_cur = quoted_price if is_bdt else quoted_price
-                if LLMClient.is_available():
-                    try:
-                        ai_extract = LLMClient.extract_price_from_search_snippets(
-                            query,
-                            visited_evidence[:6],
-                            quoted_unit_price=quoted_in_cur,
-                            unit=unit,
-                            currency=target_cur,
-                            domain_skill=domain_skill,
-                        )
-                        if ai_extract:
-                            raw_fair = float(ai_extract["fair_price"])
-                            ext_cur = ai_extract.get("extracted_currency", target_cur)
-                            if is_bdt and ext_cur == "USD":
-                                normalized_fair = round(raw_fair * fx, 2)
-                            elif (not is_bdt) and ext_cur == "BDT":
-                                normalized_fair = round(raw_fair / fx, 2)
-                            else:
-                                normalized_fair = round(raw_fair, 2)
-
-                            fair_usd = (normalized_fair / fx) if is_bdt else normalized_fair
-                            quoted_usd = (quoted_price / fx) if (is_bdt and quoted_price > 0) else quoted_price
-                            if cls._is_price_sane(fair_usd, query, quoted_usd):
-                                ev_url = ai_extract.get("source_url") or (visited_evidence[0].get("url") or search_urls[0])
-                                src_label = f"Obscura Deep Browser ({sites_scrolled} sites scrolled: {ai_extract.get('source_title', 'Live Web')})"
-                                return {
-                                    "fair_price": normalized_fair,
-                                    "currency": target_cur,
-                                    "source": src_label,
-                                    "evidence": ev_url,
-                                    "confidence": ai_extract["confidence"],
-                                }
-                    except Exception as e:
-                        logger.debug(f"AI extraction from Obscura browser skipped: {e}")
-
-                # Deterministic currency-matched price extraction fallback from visited DOMs
-                all_text = " ".join(ev.get("body", "") for ev in visited_evidence[:4])
-                prices = cls._extract_candidate_prices(all_text)
-                if prices:
-                    # Convert extracted prices roughly if needed; _extract_candidate_prices checks numeric currency matches
-                    quoted_usd = (quoted_price / fx) if (is_bdt and quoted_price > 0) else quoted_price
-                    agg = cls._filter_and_aggregate_prices(prices, query, quoted_usd if not is_bdt else quoted_price)
-                    if agg and agg > 0:
-                        return {
-                            "fair_price": agg,
-                            "currency": target_cur if is_bdt else "USD",
-                            "source": f"Obscura Deep Browser ({sites_scrolled} sites visited, {len(prices)} price signals)",
-                            "evidence": visited_evidence[0].get("url") or search_urls[0],
-                            "confidence": 0.91,
-                        }
+                quoted_usd = (quoted_price / fx) if (is_bdt and quoted_price > 0) else quoted_price
+                prev_unit = getattr(cls._SEARCH_CTX, "unit", "")
+                prev_cur = getattr(cls._SEARCH_CTX, "currency", "USD")
+                prev_skill = getattr(cls._SEARCH_CTX, "domain_skill", "")
+                prev_native = getattr(cls._SEARCH_CTX, "quoted_native", None)
+                cls._SEARCH_CTX.unit = unit
+                cls._SEARCH_CTX.currency = target_cur
+                cls._SEARCH_CTX.domain_skill = domain_skill
+                cls._SEARCH_CTX.quoted_native = quoted_price
+                try:
+                    provider_label = f"Obscura Deep Browser ({sites_scrolled} sites scrolled)"
+                    default_ev = visited_evidence[0].get("url") or search_urls[0]
+                    return cls._evaluate_search_snippets(
+                        provider_label,
+                        provider_label,
+                        default_ev,
+                        query,
+                        visited_evidence[:6],
+                        quoted_price=quoted_usd,
+                    )
+                finally:
+                    cls._SEARCH_CTX.unit = prev_unit
+                    cls._SEARCH_CTX.currency = prev_cur
+                    cls._SEARCH_CTX.domain_skill = prev_skill
+                    cls._SEARCH_CTX.quoted_native = prev_native
         except Exception as e:
             logger.debug(f"Obscura CDP browser agent error: {e}")
         return None

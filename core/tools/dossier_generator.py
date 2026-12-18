@@ -20,7 +20,9 @@ class DossierGeneratorTool:
         findings: List[AnomalyFinding],
         currency: str = "USD",
     ) -> AuditDossier:
-        if findings and any(getattr(f, "currency", "USD") == "BDT" for f in findings):
+        present_currencies = {getattr(f, "currency", "USD") for f in findings if getattr(f, "currency", None)}
+        mixed_currencies = len(present_currencies) > 1
+        if findings and "BDT" in present_currencies:
             currency = "BDT"
         curr_sym = "৳" if currency == "BDT" else AuditConfig.DEFAULT_CURRENCY
 
@@ -48,6 +50,16 @@ class DossierGeneratorTool:
         if any(f.gouging_percentage > 100 for f in findings):
             violations.append("Possible Offense under Section 409/420 - Criminal Breach of Public Trust via Bid Siphoning.")
 
+        math_mismatch_count = sum(1 for f in findings if "BOQ Arithmetic Mismatch" in getattr(f, "audit_notes", ""))
+        if math_mismatch_count > 0:
+            violations.append(
+                f"BOQ Arithmetic Integrity Warning: {math_mismatch_count} line item(s) exhibit Qty * Unit Rate != Quoted Total discrepancies."
+            )
+        if mixed_currencies:
+            violations.append(
+                f"Mixed-Currency Docket Warning: Findings span multiple currencies ({', '.join(sorted(present_currencies))}); totals require FX reconciliation."
+            )
+
         # Recommendations
         actions = [
             "Halt contract execution pending independent Technical Evaluation Committee (TEC) review.",
@@ -64,10 +76,15 @@ class DossierGeneratorTool:
             if unverified_count > 0
             else ""
         )
+        extra_notes = ""
+        if math_mismatch_count > 0:
+            extra_notes += f" {math_mismatch_count} item(s) had BOQ Qty*Rate arithmetic mismatches."
+        if mixed_currencies:
+            extra_notes += f" Caution: mixed currencies detected ({', '.join(sorted(present_currencies))})."
         summary = (
             f"The forensic audit of tender '{title}' (ID: {tender_id}) conducted by CivicAudit AI reveals "
             f"an overall price inflation index of {overall_gouging:.1f}% across {verified_count} benchmark-verified item(s) (of {len(findings)} total). "
-            f"{critical_count} items were flagged as CRITICAL PRICE GOUGING.{unverified_note} "
+            f"{critical_count} items were flagged as CRITICAL PRICE GOUGING.{unverified_note}{extra_notes} "
             f"The total potential loss to public funds is estimated at {curr_sym}{taxpayer_loss:,.2f}."
         )
 

@@ -287,30 +287,66 @@ class ProcurementParserTool:
                 raw_c = csv_path_or_buffer.read()
                 raw_text = raw_c.decode('utf-8', errors='ignore') if isinstance(raw_c, bytes) else str(raw_c)
 
-            cleaned_csv = re.sub(r'(?<=\d),(?=\d{3}\b)', '', raw_text)
+            # Strip thousands commas inside double-quoted CSV fields first (supports 1,250.00 & 1,50,000.00).
+            # Never blindly strip unquoted commas before checking column count against the header!
+            cleaned_csv = re.sub(
+                r'"(?:[^"]|"")*"',
+                lambda m: re.sub(r'(?<=\d),(?=\d{2,3}\b)', '', m.group(0)),
+                raw_text,
+            )
 
             # Smart Header Row Auto-Detection:
-            # Handles real-world tenders where rows 0-3 contain ministry titles, dates, or blanks
+            # Handles real-world tenders and multi-sheet Excel exports with cover rows before the BoQ table
             lines = [line for line in cleaned_csv.splitlines() if line.strip()]
             header_row_idx = 0
-            header_keywords = ["item", "description", "particular", "qty", "quantity", "rate", "price", "amount", "unit", "spec", "code"]
-            for idx, line in enumerate(lines[:10]):
+            header_keywords = [
+                "item", "description", "particular", "qty", "quantity", "rate",
+                "price", "amount", "unit", "spec", "code",
+                "ক্রমিক", "বিবরণ", "পরিমাণ", "একক", "দর", "মূল্য", "মোট",
+            ]
+            for idx, line in enumerate(lines[:50]):
                 lower_line = line.lower()
                 matches = sum(1 for kw in header_keywords if kw in lower_line)
                 if matches >= 2:
                     header_row_idx = idx
                     break
 
+            if lines and header_row_idx < len(lines):
+                try:
+                    expected_cols = len(next(csv.reader([lines[header_row_idx]])))
+                except Exception:
+                    expected_cols = 0
+                if expected_cols >= 2:
+                    repaired_lines = [lines[header_row_idx]]
+                    for dl in lines[header_row_idx + 1:]:
+                        try:
+                            row_len = len(next(csv.reader([dl])))
+                        except Exception:
+                            row_len = expected_cols
+                        if row_len > expected_cols:
+                            dl_fixed = re.sub(r'(?<=\d),(?=\d{3}\b)', '', dl)
+                            try:
+                                if len(next(csv.reader([dl_fixed]))) > expected_cols:
+                                    dl_fixed = re.sub(r'(?<=\d),(?=\d{2},\d{3}\b)', '', dl_fixed)
+                            except Exception:
+                                pass
+                            repaired_lines.append(dl_fixed)
+                        else:
+                            repaired_lines.append(dl)
+                    csv_slice = "\n".join(repaired_lines)
+                else:
+                    csv_slice = "\n".join(lines[header_row_idx:])
+            else:
+                csv_slice = cleaned_csv
             if pd is not None:
                 try:
-                    df = pd.read_csv(io.StringIO(cleaned_csv), skiprows=header_row_idx, index_col=False)
+                    df = pd.read_csv(io.StringIO(csv_slice), index_col=False)
                     columns = list(df.columns)
                     rows = [row.to_dict() for _, row in df.iterrows()]
                 except Exception:
                     rows = []
 
-            if not rows and cleaned_csv:
-                csv_slice = "\n".join(lines[header_row_idx:]) if lines else cleaned_csv
+            if not rows and csv_slice:
                 reader = csv.DictReader(io.StringIO(csv_slice))
                 if reader.fieldnames:
                     columns = [str(f) for f in reader.fieldnames]
@@ -334,28 +370,28 @@ class ProcurementParserTool:
             tokens = c_clean.split()
             
             # 1. Price column detection (Must NOT be total)
-            if any(k in c_clean for k in ["unit rate", "unit price", "unit cost", "rate unit", "price unit"]) or (
-                any(k in tokens for k in ["rate", "price", "cost"]) and not any(t in tokens for t in ["total", "sum", "subtotal", "amount"])
+            if any(k in c_clean for k in ["unit rate", "unit price", "unit cost", "rate unit", "price unit", "ইউনিট দর", "একক মূল্য", "একক দর"]) or (
+                any(k in tokens for k in ["rate", "price", "cost", "দর", "মূল্য", "হার"]) and not any(t in tokens for t in ["total", "sum", "subtotal", "amount", "মোট", "সর্বমোট"])
             ):
                 if not price_col:
                     price_col = col
             # 2. Total column detection
-            elif any(k in c_clean for k in ["total price", "total amount", "quoted total", "line total", "subtotal", "sub total"]) or any(t in tokens for t in ["total", "amount"]):
+            elif any(k in c_clean for k in ["total price", "total amount", "quoted total", "line total", "subtotal", "sub total", "মোট মূল্য", "মোট টাকা", "সর্বমোট"]) or any(t in tokens for t in ["total", "amount", "মোট"]):
                 if not total_col:
                     total_col = col
             # 3. Unit of Measure (UoM) column detection (BEFORE qty_col so 'Unit' is never treated as Quantity!)
-            elif any(k in c_clean for k in ["unit of measure", "unit raw", "unit_raw", "measure"]) or (
-                any(t in tokens for t in ["unit", "uom", "একক"]) and not any(t in tokens for t in ["qty", "quantity", "rate", "price", "amount"])
+            elif any(k in c_clean for k in ["unit of measure", "unit raw", "unit_raw", "measure", "পরিমাপের একক"]) or (
+                any(t in tokens for t in ["unit", "uom", "একক"]) and not any(t in tokens for t in ["qty", "quantity", "rate", "price", "amount", "পরিমাণ", "দর", "মূল্য"])
             ):
                 if not unit_col:
                     unit_col = col
             # 4. Quantity column detection
-            elif any(k in c_clean for k in ["no of units", "number of units"]) or any(k in tokens for k in ["qty", "quantity", "qnty", "count", "units", "nos", "number", "volume"]):
+            elif any(k in c_clean for k in ["no of units", "number of units"]) or any(k in tokens for k in ["qty", "quantity", "qnty", "count", "units", "nos", "number", "volume", "পরিমাণ", "সংখ্যা"]):
                 if not qty_col:
                     qty_col = col
             # 5. Item ID / Code column detection (Strict: must have id, code, or sl)
-            elif any(k in c_clean for k in ["item id", "item code", "item_id", "item_code", "product code", "sl no", "sl.", "serial no"]) or (
-                any(t in tokens for t in ["id", "code", "sl"]) and not any(t in tokens for t in ["description", "particulars", "name"])
+            elif any(k in c_clean for k in ["item id", "item code", "item_id", "item_code", "product code", "sl no", "sl.", "serial no", "ক্রমিক নং"]) or (
+                any(t in tokens for t in ["id", "code", "sl", "ক্রমিক", "নং"]) and not any(t in tokens for t in ["description", "particulars", "name", "বিবরণ", "বিস্তারিত"])
             ):
                 if not id_col:
                     id_col = col
@@ -370,9 +406,10 @@ class ProcurementParserTool:
             # 8. Item Name / Description column detection (Explicitly avoid pure ID/Code columns)
             elif any(k in c_clean for k in [
                 "item description", "particulars", "description", "goods", "equipment",
-                "asset", "material", "product name", "item name", "name of item"
+                "asset", "material", "product name", "item name", "name of item",
+                "মালামালের বিবরণ", "কাজের বিবরণ", "পণ্যের নাম", "বিস্তারিত বিবরণ",
             ]) or (
-                any(t in tokens for t in ["name", "item", "title"]) and not any(t in tokens for t in ["id", "code", "sl", "no"])
+                any(t in tokens for t in ["name", "item", "title", "বিবরণ", "বিস্তারিত"]) and not any(t in tokens for t in ["id", "code", "sl", "no", "নং"])
             ):
                 if not name_col:
                     name_col = col
@@ -384,6 +421,7 @@ class ProcurementParserTool:
                     name_col = col
                     break
 
+        detected_currency = ProcurementParserTool.detect_currency(raw_text)
         items: List[ProcurementLineItem] = []
         if name_col and (price_col or total_col):
             for idx, row in enumerate(rows):
@@ -455,10 +493,9 @@ class ProcurementParserTool:
                             quoted_unit_price=unit_price,
                             quoted_total_price=total_price,
                             unit=unit_val or _extract_unit_token(f"{clean_name} {spec}"),
-                            currency=ProcurementParserTool.detect_currency(raw_text),
+                            currency=detected_currency,
                         ))
                 except Exception:
-                    continue
                     continue
         return items
 
