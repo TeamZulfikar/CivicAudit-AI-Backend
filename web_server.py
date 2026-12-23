@@ -2,11 +2,13 @@ import os
 import re
 import hmac
 import json
+import time
 import base64
 import queue
 import threading
 import logging
 import asyncio
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Dict, Any, Optional
 from fastapi import FastAPI, Request
@@ -49,14 +51,17 @@ for raw_origin_src in (os.getenv("FRONTEND_URL", ""), os.getenv("ALLOWED_ORIGINS
 
 cors_regex = os.getenv("CORS_ORIGIN_REGEX", "").strip() or None
 has_explicit_public_origin = bool(os.getenv("FRONTEND_URL", "").strip() or os.getenv("ALLOWED_ORIGINS", "").strip() or cors_regex)
+is_production = os.getenv("ENVIRONMENT", "").lower() == "production"
+if is_production and not has_explicit_public_origin:
+    logger.warning("[Security] ENVIRONMENT=production without FRONTEND_URL/ALLOWED_ORIGINS; restricting CORS to localhost.")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins if has_explicit_public_origin else ["*"],
+    allow_origins=allowed_origins if (has_explicit_public_origin or is_production) else ["*"],
     allow_origin_regex=cors_regex if has_explicit_public_origin else None,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Admin-Secret"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Secret", "X-API-Key"],
 )
 
 class CustomTenderRequest(BaseModel):
@@ -118,13 +123,72 @@ def _sanitize_env_val(val: str) -> str:
     return re.sub(r"[\r\n\x00]+", "", str(val or "")).strip()
 
 
+_rate_lock = threading.Lock()
+_rate_buckets: Dict[str, deque] = defaultdict(deque)
+
+
+def _reset_rate_limiter_for_tests() -> None:
+    with _rate_lock:
+        _rate_buckets.clear()
+
+
 def _verify_admin_secret(request: Request) -> bool:
-    """Enforces X-Admin-Secret when ADMIN_API_SECRET is configured."""
+    """Enforces X-Admin-Secret whenever configured, and fails closed in production."""
     configured = (os.getenv("ADMIN_API_SECRET") or "").strip()
     if not configured:
-        return True
+        return os.getenv("ENVIRONMENT", "").lower() != "production"
     provided = (request.headers.get("X-Admin-Secret") or "").strip()
     return bool(provided) and hmac.compare_digest(provided, configured)
+
+
+def _verify_api_access(request: Request) -> bool:
+    """Enforces API_ACCESS_TOKEN (Bearer or X-API-Key) when configured."""
+    configured = (os.getenv("API_ACCESS_TOKEN") or "").strip()
+    if not configured:
+        return True
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    provided = (request.headers.get("X-API-Key") or "").strip() or bearer
+    return bool(provided) and hmac.compare_digest(provided, configured)
+
+
+def _check_rate_limit(request: Request, scope: str = "audit") -> Optional[int]:
+    """
+    Lightweight thread-safe sliding-window rate limiter (60s window).
+    Returns retry_after seconds when limited, or None when allowed.
+    """
+    limit = int(os.getenv("RATE_LIMIT_PER_MINUTE", str(getattr(AuditConfig, "RATE_LIMIT_PER_MINUTE", 30))))
+    if limit <= 0:
+        return None
+    forwarded = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    client_ip = forwarded or (request.client.host if request.client else "unknown")
+    bucket_key = f"{scope}:{client_ip}"
+    now = time.monotonic()
+    window = 60.0
+    with _rate_lock:
+        dq = _rate_buckets[bucket_key]
+        while dq and (now - dq[0]) >= window:
+            dq.popleft()
+        if len(dq) >= limit:
+            retry_after = max(1, int(window - (now - dq[0])) + 1)
+            return retry_after
+        dq.append(now)
+    return None
+
+
+def _guard_compute_request(request: Optional[Request], scope: str = "audit") -> Optional[JSONResponse]:
+    if request is None:
+        return JSONResponse(status_code=401, content={"error": "Unauthorized: API access token required."}) if (os.getenv("API_ACCESS_TOKEN") or "").strip() else None
+    if not _verify_api_access(request):
+        return JSONResponse(status_code=401, content={"error": "Unauthorized: invalid or missing API access token."})
+    retry_after = _check_rate_limit(request, scope=scope)
+    if retry_after is not None:
+        return JSONResponse(
+            status_code=429,
+            content={"error": f"Rate limit exceeded. Retry after {retry_after}s."},
+            headers={"Retry-After": str(retry_after)},
+        )
+    return None
 
 
 @app.post("/api/save_settings")
@@ -226,7 +290,10 @@ def save_settings(data: SettingsPayload, request: Request):
         return JSONResponse(status_code=500, content={"error": "Failed to save settings."})
 
 @app.post("/api/test_ai")
-def test_ai():
+def test_ai(request: Request):
+    guard = _guard_compute_request(request, scope="test_ai")
+    if guard is not None:
+        return guard
     try:
         active = LLMClient.get_active_provider_name()
         res = LLMClient.complete("Respond strictly with 'Audit Brain Online' and nothing else.")
@@ -258,7 +325,10 @@ def health_check():
     }
 
 @app.get("/api/audit")
-def execute_audit(sample: str = "municipal_it_tender_2025.json", currency: Optional[str] = None):
+def execute_audit(request: Request, sample: str = "municipal_it_tender_2025.json", currency: Optional[str] = None):
+    guard = _guard_compute_request(request, scope="audit")
+    if guard is not None:
+        return guard
     try:
         # Security hardening: Prevent path traversal by isolating basename and enforcing directory boundary
         clean_filename = Path(sample).name
@@ -308,7 +378,10 @@ def execute_audit(sample: str = "municipal_it_tender_2025.json", currency: Optio
         return JSONResponse(status_code=500, content={"error": f"Audit execution failed: {str(e)}"})
 
 @app.post("/api/audit_custom")
-def execute_custom_audit(req: CustomTenderRequest):
+def execute_custom_audit(req: CustomTenderRequest, request: Request):
+    guard = _guard_compute_request(request, scope="audit")
+    if guard is not None:
+        return guard
     try:
         logs = []
         def log_capture(phase, msg, data=None):
@@ -343,10 +416,13 @@ def execute_custom_audit(req: CustomTenderRequest):
         return JSONResponse(status_code=500, content={"error": "Custom audit execution failed. Check server logs for details."})
 
 @app.post("/api/upload_tender")
-def upload_and_audit(req: FileUploadRequest):
+def upload_and_audit(req: FileUploadRequest, request: Request = None):
     """
     Synchronous threadpool endpoint: Handles large uploads safely without event-loop blocking.
     """
+    guard = _guard_compute_request(request, scope="upload")
+    if guard is not None:
+        return guard
     try:
         # Security hardening: Reject payloads larger than 25MB (approx 35MB base64)
         if len(req.file_base64) > 35 * 1024 * 1024:
@@ -380,11 +456,19 @@ def upload_and_audit(req: FileUploadRequest):
 
         # If it's a PDF, run table-aware BoQ parser first (falls back to raw_text if empty)
         filename_lower = (req.filename or "").lower()
+        boq_rows = []
         if filename_lower.endswith(".pdf"):
             boq_rows = ProcurementParserTool.parse_pdf_bytes(file_bytes)
             if boq_rows:
                 tender_data["boq_rows"] = boq_rows
                 logs.append(f"[STAGE_1] Table-aware BoQ parser extracted {len(boq_rows)} structured rows")
+            elif FileExtractor.is_scanned_pdf_marker(extracted_text):
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "error": "SCANNED_PDF_REQUIRES_OCR: This PDF appears to be image-only with no embedded text layer. Please upload a text-layer PDF, XLSX/CSV, or run OCR first."
+                    },
+                )
 
         # If it's a CSV or Excel file, parse directly with Pandas (0 tokens)
         if filename_lower.endswith(".csv") or filename_lower.endswith((".xlsx", ".xls")):
@@ -426,6 +510,9 @@ def upload_and_audit(req: FileUploadRequest):
 
 @app.post("/api/audit_stream")
 async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
+    guard = _guard_compute_request(request, scope="audit")
+    if guard is not None:
+        return guard
     cancel_event = threading.Event()
     events = queue.Queue()
     accumulated_logs = []
@@ -510,10 +597,17 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                     "raw_text": extracted_text
                 }
                 upload_filename = (req.filename or "").lower()
+                boq_rows = []
                 if upload_filename.endswith(".pdf"):
                     boq_rows = ProcurementParserTool.parse_pdf_bytes(file_bytes)
                     if boq_rows:
                         tender_data["boq_rows"] = boq_rows
+                    elif FileExtractor.is_scanned_pdf_marker(extracted_text):
+                        events.put({
+                            "type": "error",
+                            "error": "SCANNED_PDF_REQUIRES_OCR: This PDF appears to be image-only with no embedded text layer. Please upload a text-layer PDF, XLSX/CSV, or run OCR first.",
+                        })
+                        return
 
                 if upload_filename.endswith(".csv") or upload_filename.endswith((".xlsx", ".xls")):
                     try:

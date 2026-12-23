@@ -5,7 +5,7 @@
   <a href="https://python.org"><img src="https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="https://fastapi.tiangolo.com"><img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI"></a>
   <a href="https://pydantic.dev"><img src="https://img.shields.io/badge/Pydantic-v2.0-E92063?style=for-the-badge&logo=pydantic&logoColor=white" alt="Pydantic v2"></a>
-  <a href="https://pytest.org"><img src="https://img.shields.io/badge/Tests-32%20Passed%20(100%25)-brightgreen?style=for-the-badge&logo=pytest&logoColor=white" alt="Pytest"></a>
+  <a href="https://pytest.org"><img src="https://img.shields.io/badge/Tests-CI%20%2B%20Regression%20Suite-brightgreen?style=for-the-badge&logo=pytest&logoColor=white" alt="Pytest"></a>
   <a href="https://openrouter.ai"><img src="https://img.shields.io/badge/Tribunal-Live%20LLM%20Multi--Agent-8B5CF6?style=for-the-badge" alt="Multi-Agent"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="License: MIT"></a>
 </p>
@@ -136,37 +136,42 @@ civicaudit-ai/
 ├── .gitignore                    # Security exclusions (Secrets & Bytecode)
 ├── core/
 │   ├── models.py                 # Pydantic v2 schemas with safe type coercions
-│   ├── llm_client.py             # Universal multi-provider AI waterfall cascade
+│   ├── llm_client.py             # Universal multi-provider AI cascade + EXTRACTION_MODEL chunking
 │   ├── agents/
 │   │   ├── auditor_orchestrator.py # Multi-stage pipeline orchestrator
 │   │   └── consensus_council.py    # 3-Agent adversarial debate tribunal
 │   ├── prompts/
 │   │   └── system_prompts.py       # Specialized forensic persona prompts
 │   └── tools/
-│       ├── anomaly_engine.py       # Statistical variance & risk calculator
-│       ├── dossier_generator.py    # Legal audit dossier markdown synthesizer
-│       ├── file_extractor.py       # Multi-format document parser (PDF/XLSX/CSV)
-│       ├── market_verifier.py      # Uncached web search, sanity guard & index
-│       ├── procurement_parser.py   # Zero-crash BOQ table & semantic parser
+│       ├── anomaly_engine.py       # Statistical variance, low-bid notice & risk calculator
+│       ├── boq_parser.py           # Table-aware PDF BoQ parser (pdfplumber + Bengali digits)
+│       ├── domain_skills.py        # Zero-token domain routing, unit norm & BOQ math checks
+│       ├── dossier_generator.py    # Legal audit dossier synthesizer + arithmetic/FX warnings
+│       ├── engine_sor/             # Bangladesh PWD Schedule of Rates 2022 (civil + E/M)
+│       ├── file_extractor.py       # PDF (pypdf/pdfplumber/scanned check), multi-sheet XLSX, CSV
+│       ├── market_verifier.py      # Obscura CDP, Serper/DDG/Tavily, FX & sanity guards
+│       ├── procurement_parser.py   # Header-aware CSV, Bengali headers & semantic parser
 │       └── type_utils.py           # Safe type converters (Currency, commas, blanks)
+├── benchmarks/
+│   ├── EVALUATION_REPORT.md      # Labelled 20-line benchmark report & raw run proofs
+│   ├── evaluate_models.py        # 10-case ablation & multi-model latency runner
+│   └── run_eval_20.py            # Reproducible 20-line evaluation harness
 ├── data/
 │   └── sample_tenders/           # Ready-to-audit demo procurement dockets
-│       ├── municipal_it_tender_2025.json
-│       ├── civil_works_lighting_2025.json
-│       └── real_world_tender.csv
-├── reports/                      # Auto-generated legal audit dossiers (.md)
-│   └── Audit_Dossier_MUNI-IT-2025-089.md
-├── tests/                        # Comprehensive automated test suite
-│   ├── test_anomaly_engine.py
-│   ├── test_dirty_data_edge_cases.py
-│   ├── test_file_extractor.py
-│   ├── test_openrouter.py
-│   ├── test_orchestrator.py
-│   ├── test_procurement_parser.py
-│   ├── test_real_world_domain_fixes.py
-│   └── test_audit_overhaul.py    # BoQ PDF, BDT/USD, Obscura+Serper & sanity guard tests
-└── ui/
-    └── app.py                    # Streamlit alternate dashboard
+├── mcp_server.py                 # Zero-dependency stdio JSON-RPC 2.0 MCP Server
+├── Dockerfile                    # Production container (Obscura CDP + FastAPI)
+├── start.sh                      # Startup wrapper (Obscura + Uvicorn)
+└── tests/                        # Automated unit, security, domain & MCP tests
+    ├── test_anomaly_engine.py
+    ├── test_audit_overhaul.py
+    ├── test_dirty_data_edge_cases.py
+    ├── test_file_extractor.py
+    ├── test_llm_council.py
+    ├── test_mcp_server.py
+    ├── test_micro_batching.py
+    ├── test_orchestrator.py
+    ├── test_procurement_parser.py
+    └── test_real_world_domain_fixes.py
 ```
 
 ---
@@ -223,12 +228,26 @@ python run_audit.py --file data/sample_tenders/real_world_tender.csv --mode dete
 
 ### 6. Run the Test Suite & Model Evaluation Benchmark
 ```bash
-# Execute core forensic, domain-skill, security, and council regression tests (49 passed)
-pytest -v tests/test_audit_overhaul.py tests/test_anomaly_engine.py tests/test_dirty_data_edge_cases.py tests/test_micro_batching.py tests/test_real_world_domain_fixes.py
+# Execute offline deterministic regression, security, parser, and MCP tests
+COUNCIL_MODE=deterministic pytest -v tests/test_audit_overhaul.py tests/test_anomaly_engine.py tests/test_procurement_parser.py tests/test_llm_council.py tests/test_dirty_data_edge_cases.py tests/test_mcp_server.py
 
 # Run reproducible multi-model evaluation benchmark (add --live to query live Groq/DeepSeek APIs)
 python benchmarks/evaluate_models.py --live
 ```
+
+### 7. Model Context Protocol (MCP) Server
+CivicAudit AI ships a zero-dependency stdio JSON-RPC 2.0 MCP server ([`mcp_server.py`](mcp_server.py)):
+```bash
+python mcp_server.py
+```
+Exposed MCP tools: `list_sample_tenders`, `check_boq_item_math`, `lookup_pwd_sor_rate`, `audit_sample_tender`, and `audit_tender_text`.
+
+### 8. Security, Extraction & Known Limitations
+- **Production Security:** Set `ENVIRONMENT=production`, `FRONTEND_URL` / `ALLOWED_ORIGINS` (disables wildcard CORS), `ADMIN_API_SECRET` (`/api/save_settings` fails closed in production when unset), `API_ACCESS_TOKEN` (optional Bearer/`X-API-Key` guard on compute endpoints), `RATE_LIMIT_PER_MINUTE` (default `30/min` per IP), and `ALLOW_ENV_PERSISTENCE=false`.
+- **Two-Model Extraction:** Set `EXTRACTION_MODEL` (e.g., `llama-3.1-8b-instant`) to route chunked unstructured-text parsing (`<= 30,000` chars across 5 chunks) to a lightweight model while keeping your main reasoning model for the 3-agent council.
+- **Search Priority:** Default is `SEARCH_PRIORITY=obscura_first` (not `obscura_only`) because headless browsers can be challenged by DuckDuckGo CAPTCHAs, Bing hidden decoy cards, or Cloudflare interstitials; `obscura_first` falls back cleanly to `Serper` when configured.
+- **Scanned PDFs (No OCR):** Image-only scanned PDFs with no embedded text layer are rejected cleanly with `SCANNED_PDF_REQUIRES_OCR` (HTTP `422` on `/api/upload_tender`). Run OCR/Vision extraction before uploading.
+- **Multi-Worker Note:** `start.sh` uses `--workers 2`; in-memory rate limits and unpersisted runtime `/api/save_settings` updates are per-worker process.
 
 ---
 
@@ -277,7 +296,7 @@ CivicAudit AI structures all audit dossiers according to internationally recogni
 ## 🤝 Contributing
 
 We welcome contributions from public finance auditors, forensic accountants, and software engineers!
-1. Fork the Project (`https://github.com/sifathossen369/CivicAudit-AI/fork`)
+1. Fork the Project (`https://github.com/TeamZulfikar/CivicAudit-AI-Backend/fork`)
 2. Create your Feature Branch (`git checkout -b feature/ForensicModule`)
 3. Commit your Changes (`git commit -m 'feat: Add Vision OCR for handwritten receipts'`)
 4. Push to the Branch (`git push origin feature/ForensicModule`)

@@ -106,8 +106,16 @@ class AuditConfig:
     CUSTOM_LLM_API_KEY: str = os.getenv("CUSTOM_LLM_API_KEY", "")
     CUSTOM_LLM_MODEL: str = os.getenv("CUSTOM_LLM_MODEL", "")
 
+    # Optional dedicated lightweight model for messy-text extraction (e.g. llama-3.1-8b-instant)
+    EXTRACTION_MODEL: str = os.getenv("EXTRACTION_MODEL", "")
+
+    # API Security & Rate Limiting
+    ADMIN_API_SECRET: str = os.getenv("ADMIN_API_SECRET", "")
+    API_ACCESS_TOKEN: str = os.getenv("API_ACCESS_TOKEN", "")
+    RATE_LIMIT_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "30"))
+
     # Live Search Engine API Keys & Priority (obscura_only | obscura_first | serper_first)
-    SEARCH_PRIORITY: str = os.getenv("SEARCH_PRIORITY", "obscura_only").lower()
+    SEARCH_PRIORITY: str = os.getenv("SEARCH_PRIORITY", "obscura_first").lower()
     OBSCURA_ENABLED: bool = os.getenv("OBSCURA_ENABLED", "true").lower() in ("true", "1", "yes")
     OBSCURA_STRICT: bool = os.getenv("OBSCURA_STRICT", "false").lower() in ("true", "1", "yes")
     OBSCURA_CDP_URL: str = os.getenv("OBSCURA_CDP_URL", "http://127.0.0.1:9222")

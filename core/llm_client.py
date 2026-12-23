@@ -106,12 +106,13 @@ class LLMClient:
         system_instruction: str = "",
         max_tokens: Optional[int] = None,
         temperature: float = 0.0,
+        model_override: Optional[str] = None,
     ) -> Optional[str]:
         api_key = AuditConfig.OPENROUTER_API_KEY or os.getenv("OPENROUTER_API_KEY")
         if not cls._is_valid_key(api_key):
             return None
 
-        primary_model = AuditConfig.OPENROUTER_MODEL or "openrouter/free"
+        primary_model = (model_override or AuditConfig.OPENROUTER_MODEL or "openrouter/free").strip()
         base_url = (AuditConfig.OPENROUTER_BASE_URL or "https://openrouter.ai/api/v1").rstrip("/") + "/chat/completions"
 
         headers = {
@@ -166,6 +167,7 @@ class LLMClient:
         system_instruction: str = "",
         max_tokens: Optional[int] = None,
         temperature: float = 0.0,
+        model_override: Optional[str] = None,
     ) -> Optional[str]:
         keys = AuditConfig.get_groq_api_keys()
         if not keys:
@@ -187,7 +189,7 @@ class LLMClient:
                 return None
 
             try:
-                primary_model = AuditConfig.GROQ_MODEL or "openai/gpt-oss-20b"
+                primary_model = (model_override or AuditConfig.GROQ_MODEL or "openai/gpt-oss-20b").strip()
                 client = Groq(api_key=api_key, timeout=15.0)
                 completion = client.chat.completions.create(
                     model=primary_model,
@@ -528,44 +530,81 @@ class LLMClient:
             "Do not include markdown fences or conversational text."
         )
 
-        prompt = f"Extract procurement line items from this raw tender text:\n\n{raw_text[:6000]}"
-        raw_res = cls.complete(prompt, system_instruction)
-        if not raw_res:
-            return None
+        # Chunk long unstructured tender text safely (up to 5 x 6,000 chars = 30,000 chars)
+        # and optionally route extraction to a lighter AuditConfig.EXTRACTION_MODEL.
+        chunk_size = 6000
+        max_chunks = 5
+        chunks: List[str] = []
+        cursor = 0
+        text_len = len(raw_text)
+        while cursor < text_len and len(chunks) < max_chunks:
+            end = min(cursor + chunk_size, text_len)
+            if end < text_len:
+                nl = raw_text.rfind("\n", cursor + chunk_size // 2, end)
+                if nl > cursor:
+                    end = nl + 1
+            segment = raw_text[cursor:end].strip()
+            if segment:
+                chunks.append(segment)
+            cursor = end
 
-        try:
-            cleaned = raw_res.strip()
-            cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned, flags=re.MULTILINE)
-            cleaned = re.sub(r'```\s*$', '', cleaned, flags=re.MULTILINE).strip()
+        extraction_model = (getattr(AuditConfig, "EXTRACTION_MODEL", "") or "").strip() or None
+        combined_items: List[Dict[str, Any]] = []
+        seen_keys = set()
 
-            array_match = re.search(r'\[.*\]', cleaned, re.DOTALL)
-            if array_match:
-                cleaned = array_match.group(0)
+        for chunk in chunks:
+            prompt = f"Extract procurement line items from this raw tender text:\n\n{chunk}"
+            if extraction_model:
+                raw_res = cls.complete(prompt, system_instruction, model_override=extraction_model)
+            else:
+                raw_res = cls.complete(prompt, system_instruction)
+            if not raw_res:
+                continue
 
-            cleaned = re.sub(r',\s*([\]\}])', r'\1', cleaned)
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, list):
-                return parsed
-        except Exception as e:
-            # Resilient recovery for partial/truncated LLM outputs
+            parsed_chunk: List[Dict[str, Any]] = []
             try:
-                obj_matches = re.findall(r'\{[^{}]*\}', raw_res)
-                repaired = []
-                for om in obj_matches:
-                    try:
-                        clean_om = re.sub(r',\s*\}', '}', om)
-                        item = json.loads(clean_om)
-                        if isinstance(item, dict) and any(k in item for k in ["name", "item_name", "description"]):
-                            repaired.append(item)
-                    except Exception:
-                        continue
-                if repaired:
-                    logger.info(f"✅ Recovered {len(repaired)} items from partial/truncated LLM response.")
-                    return repaired
-            except Exception:
-                pass
-            logger.warning(f"Failed to parse LLM JSON extraction: {e}")
-        return None
+                cleaned = raw_res.strip()
+                cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned, flags=re.MULTILINE)
+                cleaned = re.sub(r'```\s*$', '', cleaned, flags=re.MULTILINE).strip()
+
+                array_match = re.search(r'\[.*\]', cleaned, re.DOTALL)
+                if array_match:
+                    cleaned = array_match.group(0)
+
+                cleaned = re.sub(r',\s*([\]\}])', r'\1', cleaned)
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, list):
+                    parsed_chunk = [x for x in parsed if isinstance(x, dict)]
+            except Exception as e:
+                # Resilient recovery for partial/truncated LLM outputs
+                try:
+                    obj_matches = re.findall(r'\{[^{}]*\}', raw_res)
+                    for om in obj_matches:
+                        try:
+                            clean_om = re.sub(r',\s*\}', '}', om)
+                            item = json.loads(clean_om)
+                            if isinstance(item, dict) and any(k in item for k in ["name", "item_name", "description"]):
+                                parsed_chunk.append(item)
+                        except Exception:
+                            continue
+                    if parsed_chunk:
+                        logger.info(f"✅ Recovered {len(parsed_chunk)} items from partial/truncated LLM response.")
+                except Exception:
+                    pass
+                if not parsed_chunk:
+                    logger.warning(f"Failed to parse LLM JSON extraction: {e}")
+
+            for it in parsed_chunk:
+                dedup_key = (
+                    str(it.get("item_id") or "").strip().lower(),
+                    str(it.get("name") or it.get("item_name") or "").strip().lower(),
+                    str(it.get("quoted_unit_price") or "").strip(),
+                )
+                if dedup_key not in seen_keys:
+                    seen_keys.add(dedup_key)
+                    combined_items.append(it)
+
+        return combined_items if combined_items else None
 
     @classmethod
     def resolve_semantic_category(
