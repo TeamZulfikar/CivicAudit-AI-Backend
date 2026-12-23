@@ -62,26 +62,53 @@ class AnomalyEngineTool:
 
         # Use consensus price if deliberated by the Multi-Agent Council
         fair_unit = consensus_price if consensus_price is not None else benchmark.fair_market_unit_price
+        fair_total = fair_unit * item.quantity
         
         variance_unit = quoted_unit - fair_unit
-        variance_total = variance_unit * item.quantity
+        unit_variance_total = variance_unit * item.quantity
+
+        # Catch line-total padding fraud (unit rate looks fair while billed quoted_total_price is inflated)
+        expected_quoted_total = round(quoted_unit * item.quantity, 2)
+        total_padded = (
+            not math_ok
+            and item.quoted_total_price > expected_quoted_total + max(2.0, item.quoted_total_price * 0.025)
+        )
+        effective_variance_total = (
+            max(unit_variance_total, item.quoted_total_price - fair_total)
+            if total_padded
+            else unit_variance_total
+        )
         
         # Gouging Percentage formula: ((Quoted - Fair) / Fair) * 100
         gouging_pct = ((quoted_unit - fair_unit) / fair_unit) * 100 if fair_unit > 0 else 0.0
+        total_gouging_pct = ((item.quoted_total_price - fair_total) / fair_total) * 100 if (total_padded and fair_total > 0) else gouging_pct
+        eval_gouging_pct = max(gouging_pct, total_gouging_pct)
         
         # Risk Classification
-        if gouging_pct > AuditConfig.CRITICAL_THRESHOLD_PERCENT:
+        if eval_gouging_pct > AuditConfig.CRITICAL_THRESHOLD_PERCENT:
             risk_level = "CRITICAL_RED_FLAG"
-            audit_notes = (
-                f"Severe anomaly: Quoted rate exceeds multi-agent consensus benchmark by {gouging_pct:.1f}%. "
-                f"Potential budget siphoning or vendor collusive pricing detected."
-            )
-        elif gouging_pct > AuditConfig.WARNING_THRESHOLD_PERCENT:
+            if total_padded and total_gouging_pct > gouging_pct:
+                audit_notes = (
+                    f"Severe line-total padding anomaly: Billed total exceeds consensus total by {total_gouging_pct:.1f}% "
+                    f"despite unit rate appearing compliant."
+                )
+            else:
+                audit_notes = (
+                    f"Severe anomaly: Quoted rate exceeds multi-agent consensus benchmark by {gouging_pct:.1f}%. "
+                    f"Potential budget siphoning or vendor collusive pricing detected."
+                )
+        elif eval_gouging_pct > AuditConfig.WARNING_THRESHOLD_PERCENT:
             risk_level = "SUSPICIOUS_WARNING"
-            audit_notes = (
-                f"Moderate markup: Quoted rate is {gouging_pct:.1f}% above multi-agent consensus ceiling. "
-                f"Requires detailed cost breakdown from supplier."
-            )
+            if total_padded and total_gouging_pct > gouging_pct:
+                audit_notes = (
+                    f"Line-total discrepancy warning: Billed total is {total_gouging_pct:.1f}% above consensus total. "
+                    f"Verify arithmetic and invoice total."
+                )
+            else:
+                audit_notes = (
+                    f"Moderate markup: Quoted rate is {gouging_pct:.1f}% above multi-agent consensus ceiling. "
+                    f"Requires detailed cost breakdown from supplier."
+                )
         else:
             risk_level = "NORMAL"
             audit_notes = f"Compliant: Pricing is within statutory public procurement tolerance ({gouging_pct:+.1f}% vs consensus ceiling)."
@@ -102,10 +129,10 @@ class AnomalyEngineTool:
             quoted_unit_price=quoted_unit,
             quoted_total_price=item.quoted_total_price,
             fair_market_unit_price=fair_unit,
-            fair_market_total_price=fair_unit * item.quantity,
+            fair_market_total_price=fair_total,
             variance_unit=variance_unit,
-            variance_total=max(0.0, variance_total),
-            gouging_percentage=gouging_pct,
+            variance_total=max(0.0, effective_variance_total),
+            gouging_percentage=eval_gouging_pct,
             risk_level=risk_level,
             audit_notes=audit_notes + math_suffix,
             evidence_source=src_label,
@@ -121,14 +148,25 @@ class AnomalyEngineTool:
         if not findings:
             return 0
             
-        critical_count = sum(1 for f in findings if f.risk_level == "CRITICAL_RED_FLAG")
-        warning_count = sum(1 for f in findings if f.risk_level == "SUSPICIOUS_WARNING")
-        
         total_quoted = sum(f.quoted_total_price for f in findings)
-        total_variance = sum(f.variance_total for f in findings)
+        verified_quoted = sum(f.quoted_total_price for f in findings if f.risk_level != "UNVERIFIED" and f.fair_market_total_price > 0)
+        total_variance = sum(f.variance_total for f in findings if f.risk_level != "UNVERIFIED")
+        denom = verified_quoted if verified_quoted > 0 else total_quoted
+        loss_ratio = min(1.0, (total_variance / denom)) if denom > 0 else 0.0
+
+        # Separate material losses (>= 1% of tender budget or >= 50 currency units) from trivial small-item flags
+        mat_crit_thresh = max(50.0, total_quoted * 0.01)
+        mat_warn_thresh = max(25.0, total_quoted * 0.005)
+        material_critical = sum(1 for f in findings if f.risk_level == "CRITICAL_RED_FLAG" and f.variance_total >= mat_crit_thresh)
+        minor_critical = sum(1 for f in findings if f.risk_level == "CRITICAL_RED_FLAG" and f.variance_total < mat_crit_thresh)
+        material_warning = sum(1 for f in findings if f.risk_level == "SUSPICIOUS_WARNING" and f.variance_total >= mat_warn_thresh)
+        minor_warning = sum(1 for f in findings if f.risk_level == "SUSPICIOUS_WARNING" and f.variance_total < mat_warn_thresh)
         
-        loss_ratio = (total_variance / total_quoted) if total_quoted > 0 else 0
-        
-        # Weighted score computation
-        score = (critical_count * 25) + (warning_count * 10) + int(loss_ratio * 40)
+        score = (
+            (material_critical * 30)
+            + (minor_critical * 5)
+            + (material_warning * 12)
+            + (minor_warning * 2)
+            + int(loss_ratio * 60)
+        )
         return min(100, max(0, score))

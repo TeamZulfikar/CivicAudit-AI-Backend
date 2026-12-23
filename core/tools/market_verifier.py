@@ -37,8 +37,26 @@ class MarketVerifierTool:
         re.IGNORECASE,
     )
     _USD_PRICE_RE = re.compile(
-        r'(?:US?\$|USD|[\$€£])\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)'
+        r'(?:US?\$|USD|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)'
         r'|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:USD)\b',
+        re.IGNORECASE,
+    )
+    _EUR_PRICE_RE = re.compile(
+        r'(?:€|EUR)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)'
+        r'|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:EUR)\b',
+        re.IGNORECASE,
+    )
+    _GBP_PRICE_RE = re.compile(
+        r'(?:£|GBP)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)'
+        r'|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:GBP)\b',
+        re.IGNORECASE,
+    )
+    _NON_PRICE_PREFIX_RE = re.compile(
+        r'(?:save|discount|coupon|promo|shipping|delivery|freight|postage|min(?:imum)?\s*order|rebate|cashback|fee|tax|vat|extra)\s*(?:of|:)?\s*$',
+        re.IGNORECASE,
+    )
+    _NON_PRICE_SUFFIX_RE = re.compile(
+        r'^\s*(?:off\b|discount\b|cashback\b|shipping\b|delivery\b|rebate\b|coupon\b|deposit\b|down\s*payment\b)',
         re.IGNORECASE,
     )
 
@@ -496,8 +514,9 @@ class MarketVerifierTool:
         pack_count = 1
         if unit_low not in ("box", "pack", "set", "lot", "roll", "spool", "drum", "carton", "bag"):
             pack_patterns = [
-                r'\b(?:pack|box|set|lot|bundle|case|carton|bag)\s*(?:of)?\s*(\d+)\b',
-                r'\b(\d+)[\s-]*(?:pack|pk|pcs|pieces|count|ct)\b',
+                r'\b(?:pack|box|set|lot|bundle|case|carton|bag)\s+of\s+(\d+)\b',
+                r'\b(\d+)[\s-]*(?:pack|pk|count|ct)\b',
+                r'(?<!with\s)(?<!has\s)(?<!includes\s)(?<!features\s)\b(\d+)\s*(?:pcs|pieces)\b(?!\s*(?:in\s+stock|available|left|remaining|fans?|ports?|wheels?|screws?|bolts?|leds?|usb|slots?|bays?|drives?|cores?|buttons?))',
             ]
             for pat in pack_patterns:
                 m = re.search(pat, text, re.IGNORECASE)
@@ -510,43 +529,62 @@ class MarketVerifierTool:
                     except Exception:
                         pass
 
-        length_divisor = 1.0
-        if unit_low in ("m", "rm", "rft", "ft") and re.search(r'\b(?:spool|roll|drum|reel|pull\s*box|box)\b', text, re.IGNORECASE):
-            m_metric = re.search(r'\b(\d+(?:\.\d+)?)\s*(km|m|meter|meters|metre|metres)\b', text, re.IGNORECASE)
+        def _local_length_divisor(clause: str) -> float:
+            if unit_low not in ("m", "rm", "rft", "ft"):
+                return 1.0
+            if not re.search(r'\b(?:spool|roll|drum|reel|pull\s*box|box)\b', clause, re.IGNORECASE):
+                return 1.0
+            m_metric = re.search(r'\b(\d+(?:\.\d+)?)\s*(km|m|meter|meters|metre|metres)\b', clause, re.IGNORECASE)
             if m_metric:
                 val_len = safe_float(m_metric.group(1), 0.0)
                 if m_metric.group(2).lower() == "km":
                     val_len *= 1000.0
                 if val_len >= 10.0:
-                    length_divisor = val_len if unit_low in ("m", "rm") else (val_len / 0.3048)
-            else:
-                m_ft = re.search(r'\b(\d+(?:\.\d+)?)\s*(?:ft|feet|rft)\b', text, re.IGNORECASE)
-                if m_ft:
-                    val_ft = safe_float(m_ft.group(1), 0.0)
-                    if val_ft >= 30.0:
-                        length_divisor = val_ft if unit_low in ("rft", "ft") else (val_ft * 0.3048)
+                    return val_len if unit_low in ("m", "rm") else (val_len / 0.3048)
+            m_ft = re.search(r'\b(\d+(?:\.\d+)?)\s*(?:ft|feet|rft)\b', clause, re.IGNORECASE)
+            if m_ft:
+                val_ft = safe_float(m_ft.group(1), 0.0)
+                if val_ft >= 30.0:
+                    return val_ft if unit_low in ("rft", "ft") else (val_ft * 0.3048)
+            return 1.0
 
         fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+        fx_eur = float(os.getenv("FX_EUR_TO_USD", "1.08"))
+        fx_gbp = float(os.getenv("FX_GBP_TO_USD", "1.27"))
 
-        def _scan(pat: re.Pattern, max_cap: float) -> List[float]:
+        def _scan(pat: re.Pattern, max_cap: float, scale_fx: float = 1.0) -> List[float]:
             vals: List[float] = []
             for m in pat.finditer(text):
+                prefix = text[max(0, m.start() - 28):m.start()]
+                suffix = text[m.end():min(len(text), m.end() + 24)]
+                if cls._NON_PRICE_PREFIX_RE.search(prefix) or cls._NON_PRICE_SUFFIX_RE.search(suffix):
+                    continue
                 raw_str = m.group(1) or m.group(2)
-                raw_val = safe_float(raw_str, 0.0)
+                raw_val = safe_float(raw_str, 0.0) * scale_fx
                 if raw_val <= 0:
                     continue
-                if length_divisor > 1.0:
-                    unit_val = round(raw_val / length_divisor, 2)
+                # Scope bulk reel/spool length strictly to the local clause containing this price
+                left_sep = max(text.rfind(";", 0, m.start()), text.rfind("|", 0, m.start()))
+                right_cands = [i for i in (text.find(";", m.end()), text.find("|", m.end())) if i != -1]
+                right_sep = min(right_cands) if right_cands else len(text)
+                clause = text[left_sep + 1:right_sep]
+                l_div = _local_length_divisor(clause)
+                if l_div > 1.0:
+                    unit_val = round(raw_val / l_div, 2)
                 elif pack_count > 1:
                     unit_val = round(raw_val / pack_count, 2)
                 else:
-                    unit_val = raw_val
+                    unit_val = round(raw_val, 2)
                 if 0.05 <= unit_val <= max_cap:
                     vals.append(unit_val)
             return vals
 
         bdt_prices = _scan(cls._BDT_PRICE_RE, 250000.0 * fx)
-        usd_prices = _scan(cls._USD_PRICE_RE, 250000.0)
+        usd_prices = (
+            _scan(cls._USD_PRICE_RE, 250000.0, 1.0)
+            + _scan(cls._EUR_PRICE_RE, 250000.0, fx_eur)
+            + _scan(cls._GBP_PRICE_RE, 250000.0, fx_gbp)
+        )
         pref = (target_currency or "USD").strip().upper()
         if pref == "BDT" and bdt_prices:
             return bdt_prices, "BDT"
