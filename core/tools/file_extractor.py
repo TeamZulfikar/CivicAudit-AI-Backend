@@ -20,13 +20,20 @@ class FileExtractor:
     - Text / JSON (.txt, .json)
     """
 
+    SCANNED_PDF_SENTINEL = "__SCANNED_PDF_REQUIRES_OCR__"
+
+    @classmethod
+    def is_scanned_pdf_marker(cls, text: str) -> bool:
+        return bool(text) and text.strip() == cls.SCANNED_PDF_SENTINEL
+
     @classmethod
     def extract_text_from_pdf(cls, file_bytes: bytes) -> str:
         """
         Extracts text from PDF bytes.
-        Tries pypdf/pdfplumber first; falls back to native stream decompression & text mining.
+        Tries pypdf, then pdfplumber, then native stream decompression.
+        Returns SCANNED_PDF_SENTINEL for image-only scanned PDFs with no text layer.
         """
-        # Try third-party library if available
+        # 1. Try pypdf if available
         try:
             import pypdf
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
@@ -37,7 +44,18 @@ class FileExtractor:
         except Exception:
             pass
 
-        # Native Zero-Dependency Stream Decompression
+        # 2. Try pdfplumber if available (already bundled in requirements.txt)
+        try:
+            import pdfplumber
+            with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+                text_pages = [(page.extract_text() or "") for page in pdf.pages]
+            full_text = "\n".join(text_pages).strip()
+            if len(full_text) > 30:
+                return full_text
+        except Exception:
+            pass
+
+        # 3. Native Zero-Dependency Stream Decompression
         extracted_text = []
         try:
             stream_regex = re.compile(b"stream[\r\n]+(.*?)[\r\n]+endstream", re.DOTALL)
@@ -74,13 +92,30 @@ class FileExtractor:
             logger.warning(f"Native stream parsing: {e}")
 
         result = "\n".join(extracted_text).strip()
-        
-        # If stream extraction was sparse, try raw text string mining
+
+        # 4. Detect scanned / image-only PDFs cleanly instead of leaking raw PDF syntax
         if len(result) < 40:
+            looks_like_scanned = bool(
+                re.search(rb"/Subtype\s*/Image\b|/XObject\b|/Im\d+\s+Do\b", file_bytes)
+                or (file_bytes.lstrip().startswith(b"%PDF-") and b"BT" not in file_bytes)
+            )
+            if looks_like_scanned:
+                logger.info("Detected scanned/image-only PDF with no embedded text layer.")
+                return cls.SCANNED_PDF_SENTINEL
+
             raw_latin = file_bytes.decode("latin1", errors="ignore")
-            # Filter clean readable text strings
             clean_strings = re.findall(r'[A-Za-z0-9\$\€\৳\,\.\-\/\:\s]{4,}', raw_latin)
-            meaningful = [s.strip() for s in clean_strings if len(s.strip()) > 3 and not s.strip().startswith("/")]
+            pdf_syntax_noise = re.compile(
+                r'^(?:PDF-\d|%\s*EOF|\d+\s+\d+\s+(?:obj|R)|endobj|stream|endstream|xref|trailer|startxref|q\s+\d+)',
+                re.IGNORECASE,
+            )
+            meaningful = [
+                s.strip()
+                for s in clean_strings
+                if len(s.strip()) > 3
+                and not s.strip().startswith("/")
+                and not pdf_syntax_noise.match(s.strip())
+            ]
             if meaningful:
                 result = "\n".join(meaningful[:250])
 

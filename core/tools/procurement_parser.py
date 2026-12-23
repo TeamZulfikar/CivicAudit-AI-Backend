@@ -510,6 +510,8 @@ class ProcurementParserTool:
         """
         if not raw_text or not raw_text.strip():
             return []
+        if raw_text.strip() == "__SCANNED_PDF_REQUIRES_OCR__":
+            return []
 
         # Stage 0: Direct JSON parsing check (handles raw JSON, markdown-wrapped JSON, and repaired JSON)
         clean_text = raw_text.strip()
