@@ -171,23 +171,35 @@ class MultiAgentPriceCouncil:
             cleaned = re.sub(r',\s*\]', ']', cleaned)
             parsed_rulings = json.loads(cleaned)
 
+            id_counts: Dict[str, int] = {}
+            for it_idx, (it_ref, _bm_ref) in enumerate(batch):
+                k_ref = str(it_ref.item_id or f"ITEM-{it_idx+1:03d}").strip().lower()
+                id_counts[k_ref] = id_counts.get(k_ref, 0) + 1
+
             rulings_map = {}
             if isinstance(parsed_rulings, list):
                 for r in parsed_rulings:
                     if isinstance(r, dict) and r.get("item_id"):
-                        rulings_map[str(r["item_id"]).strip().lower()] = r
+                        rk = str(r["item_id"]).strip().lower()
+                        # Do not overwrite duplicate item_ids (e.g. SL 1 in Part-A and Part-B); match positionally instead
+                        if id_counts.get(rk, 0) == 1:
+                            rulings_map[rk] = r
 
             results = []
             for idx, (it, bm) in enumerate(batch):
                 item_key = str(it.item_id or f"ITEM-{idx+1:03d}").strip().lower()
-                decision = rulings_map.get(item_key)
+                decision = None
+                if id_counts.get(item_key, 0) > 1 and isinstance(parsed_rulings, list) and idx < len(parsed_rulings):
+                    decision = parsed_rulings[idx] if isinstance(parsed_rulings[idx], dict) else None
+                else:
+                    decision = rulings_map.get(item_key)
                 if not decision and isinstance(parsed_rulings, list) and idx < len(parsed_rulings):
                     decision = parsed_rulings[idx] if isinstance(parsed_rulings[idx], dict) else None
 
                 if decision:
                     quoted = max(0.0, float(it.quoted_unit_price))
                     floor_price = max(0.01, float(bm.fair_market_unit_price))
-                    default_ceiling = round(floor_price * 1.25, 2)
+                    default_ceiling = round(floor_price * 1.22, 2)
                     consensus = safe_float(decision.get("consensus_price"), default_ceiling)
                     if consensus <= 0.0 or consensus < (floor_price * 0.90) or consensus > (floor_price * 1.50):
                         consensus = default_ceiling
@@ -391,27 +403,29 @@ class MultiAgentPriceCouncil:
             argument=advocate_msg
         ))
 
-        # Turn 3: Chief Auditor
+        # Turn 3: Chief Auditor (thresholds unified with AnomalyEngineTool & CHIEF_AUDITOR_PROMPT)
         consensus_price = max(0.01, round(floor_price * 1.22, 2))
         markup_over_consensus = ((quoted - consensus_price) / consensus_price * 100) if consensus_price > 0 else 0.0
+        warn_pct = float(getattr(AuditConfig, "WARNING_THRESHOLD_PERCENT", 30.0))
+        crit_pct = float(getattr(AuditConfig, "CRITICAL_THRESHOLD_PERCENT", 75.0))
 
-        if markup_over_consensus > 50:
+        if markup_over_consensus > crit_pct:
             auditor_msg = (
                 f"Council Ruling: Consensus fair market ceiling established at {cur_sym}{consensus_price:,.2f} per {unit_label}. "
                 f"Quoted rate of {cur_sym}{quoted:,.2f} ({markup_over_consensus:+.1f}% over consensus ceiling, {scout_markup:+.1f}% over floor) "
-                f"flagrantly breaches Public Procurement Due Diligence statutes. "
+                f"exceeds the critical threshold (+{crit_pct:.0f}%). "
                 f"VERDICT: CRITICAL FRAUD/GOUGING RISK. Immediate contract freeze recommended."
             )
-        elif quoted > fair_ceiling or markup_over_consensus > 10.0:
+        elif markup_over_consensus > warn_pct:
             auditor_msg = (
                 f"Council Ruling: Consensus fair rate established at {cur_sym}{consensus_price:,.2f} per {unit_label}. "
-                f"Quoted rate of {cur_sym}{quoted:,.2f} ({markup_over_consensus:+.1f}%) exceeds statutory tolerance. "
+                f"Quoted rate of {cur_sym}{quoted:,.2f} ({markup_over_consensus:+.1f}% over consensus ceiling) exceeds the warning threshold (+{warn_pct:.0f}%). "
                 f"VERDICT: ELEVATED ANOMALY. Itemized supplier cost breakdown required."
             )
         else:
             auditor_msg = (
                 f"Council Ruling: Consensus fair rate confirmed at {cur_sym}{consensus_price:,.2f} per {unit_label}. "
-                f"Quoted rate of {cur_sym}{quoted:,.2f} is approved within statutory market tolerance ({scout_markup:+.1f}% over floor). "
+                f"Quoted rate of {cur_sym}{quoted:,.2f} is approved within statutory market tolerance ({markup_over_consensus:+.1f}% vs consensus ceiling). "
                 f"VERDICT: COMPLIANT."
             )
 

@@ -155,17 +155,25 @@ class ProcurementParserTool:
         if not combined.strip():
             return "USD"
 
-        bdt_hits = len(re.findall(
-            r'[\u09f3৳]|(?:^|[^a-zA-Z])(?:BDT|Taka|Tk\.?)(?=[^a-zA-Z]|$|\d)|\bPWD\b|\be-GP\b|\bCPTU\b|\bBangladesh\b|\bDhaka\b|\bChattogram\b|গণপূর্ত|টাকা',
+        explicit_bdt = len(re.findall(
+            r'[\u09f3৳]|(?:^|[^a-zA-Z])(?:BDT|Taka|Tk\.?)(?=[^a-zA-Z]|$|\d)|টাকা',
+            combined,
+            re.IGNORECASE,
+        ))
+        geo_bdt = len(re.findall(
+            r'\bPWD\b|\be-GP\b|\bCPTU\b|\bBangladesh\b|\bDhaka\b|\bChattogram\b|গণপূর্ত',
             combined,
             re.IGNORECASE,
         ))
         usd_hits = len(re.findall(r'\$\s*\d|\bUSD\b|\bUS\$|\(\$\)', combined, re.IGNORECASE))
 
-        if bdt_hits > 0 and bdt_hits >= usd_hits:
+        # Explicit currency tokens always outweigh geographic/agency keywords (e.g. World Bank Dhaka USD tenders)
+        if explicit_bdt > usd_hits:
             return "BDT"
-        if usd_hits > bdt_hits:
+        if usd_hits > explicit_bdt:
             return "USD"
+        if geo_bdt > 0 and usd_hits == 0:
+            return "BDT"
 
         # If neither explicit currency symbol was extracted (e.g. pypdf stripped ৳ glyph),
         # check BoQ row rates for unmistakable BDT civil/construction scale.
@@ -469,12 +477,11 @@ class ProcurementParserTool:
                     qty = raw_qty if (raw_qty is not None and raw_qty > 0) else 1.0
                     
                     # Unit vs Total Price Reconciliation:
-                    # In real-world BOQs, line total is often erroneously placed in the unit rate column,
-                    # or unit rate is left blank or identical to line total when qty > 1.
+                    # Only backfill unit_price when unit_price is missing OR equals total_price verbatim
+                    # (classic "total pasted into unit rate column"). Never shrink a valid unit_price
+                    # solely because a typo/tampered line total is smaller — let check_boq_arithmetic flag it.
                     if qty > 1 and total_price > 0:
-                        if abs(unit_price - total_price) < 0.01 or unit_price >= total_price or unit_price <= 0:
-                            unit_price = round(total_price / qty, 2)
-                        elif abs(unit_price * qty - total_price) > (total_price * 0.4) and unit_price > (total_price / qty * 2.5):
+                        if abs(unit_price - total_price) < 0.01 or unit_price <= 0:
                             unit_price = round(total_price / qty, 2)
                     elif qty > 1 and unit_price > 0 and total_price <= 0:
                         total_price = round(unit_price * qty, 2)

@@ -104,4 +104,4 @@ class AuditDossier(BaseModel):
     @field_validator('risk_score', mode='before')
     @classmethod
     def val_dossier_ints(cls, v):
-        return safe_int(v, default=0)
+        return safe_int(v, default=0, min_val=0)

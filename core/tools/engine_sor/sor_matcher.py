@@ -355,6 +355,33 @@ ZONE_LABELS = {
     "rajshahi_rangpur": "Rajshahi/Rangpur",
 }
 
+ZONE_ALIASES = {
+    "dhaka": "dhaka",
+    "mymensingh": "dhaka",
+    "zone1": "dhaka",
+    "zone 1": "dhaka",
+    "chattogram": "chattogram",
+    "chittagong": "chattogram",
+    "sylhet": "chattogram",
+    "zone2": "chattogram",
+    "zone 2": "chattogram",
+    "khulna": "khulna_barisal",
+    "barisal": "khulna_barisal",
+    "barishal": "khulna_barisal",
+    "gopalganj": "khulna_barisal",
+    "khulna_barisal": "khulna_barisal",
+    "zone3": "khulna_barisal",
+    "zone 3": "khulna_barisal",
+    "rajshahi": "rajshahi_rangpur",
+    "rangpur": "rajshahi_rangpur",
+    "rajshahi_rangpur": "rajshahi_rangpur",
+    "zone4": "rajshahi_rangpur",
+    "zone 4": "rajshahi_rangpur",
+}
+
+_REBAR_FASTENER_NOISE = ("nut", "washer", "bolt", "sag rod", "sleeve", "coupler", "hook", "clip")
+_REBAR_QUERY_MARKERS = ("deformed bar", "ms rod", "m.s. rod", "reinforcement", "rebar", "500w", "400w", "grade 60", "ribbed bar")
+
 
 _CAT_CACHE = {}
 
@@ -1049,6 +1076,12 @@ def _candidates_for_catalogue(cat, description, unit_column, zone,
                     continue
             else:
                 continue
+            # Guard against structural rebar/MS-rod matching small fasteners (e.g. "Nut with washer for 12 mm dia sag rod")
+            q_low = (description or "").lower()
+            if any(rk in q_low for rk in _REBAR_QUERY_MARKERS):
+                it_desc_low = ((it.get("description") or "") + " " + (it.get("context") or "")).lower()
+                if any(fn in it_desc_low and fn not in q_low for fn in _REBAR_FASTENER_NOISE):
+                    continue
             rate = it.get(zone)
             if rate is None:
                 continue
@@ -1138,6 +1171,7 @@ def match_sor(description: str, unit_column: str = None,
     instead of on the cable itself. The fair rate is the SoR zone
     rate converted to the BoQ unit.
     """
+    zone = ZONE_ALIASES.get((zone or "dhaka").strip().lower(), (zone or "dhaka").strip().lower())
     paths = _default_catalogue_paths(sor_path)
     cats = load_catalogues(paths)
     cands = []
