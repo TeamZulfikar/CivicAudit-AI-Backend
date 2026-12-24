@@ -70,6 +70,10 @@ class DossierGeneratorTool:
             and f.risk_level == "CRITICAL_RED_FLAG"
             and getattr(f, "evidence_tier", "") not in ("UNVERIFIED", "INTERNAL_REFERENCE_CATALOG")
             and f.variance_total >= material_criminal_thresh
+            and (
+                getattr(f, "evidence_tier", "") == "PWD_SOR_2022"
+                or (int(getattr(f, "source_count", 1) or 1) >= 2 and not bool(getattr(f, "high_spread", False)))
+            )
             for f in findings
         ):
             violations.append("Possible Offense under Section 409/420 - Criminal Breach of Public Trust via Bid Siphoning (subject to formal verification).")
@@ -238,7 +242,13 @@ class DossierGeneratorTool:
                 g_sign = "+" if f.gouging_percentage > 0 else ""
                 g_disp = f"**{g_sign}{f.gouging_percentage:.1f}%**"
             unit_disp = f"{f.quantity} {f.unit}".strip() if getattr(f, "unit", "") else f"{f.quantity}"
-            md += f"| `{f.item_id}` | {f.item_name} | {unit_disp} | {row_curr}{f.quoted_unit_price:,.2f} | {fair_disp} | {loss_disp} | {g_disp} | `{tier_label}`: {f.evidence_source} | {flag_icon} |\n"
+            src_urls = [u for u in (getattr(f, "evidence_urls", None) or []) if str(u).startswith(("http://", "https://"))][:3]
+            links_md = (
+                " (" + ", ".join(f"[Source {i}]({u})" for i, u in enumerate(src_urls, 1)) + ")"
+                if src_urls
+                else ""
+            )
+            md += f"| `{f.item_id}` | {f.item_name} | {unit_disp} | {row_curr}{f.quoted_unit_price:,.2f} | {fair_disp} | {loss_disp} | {g_disp} | `{tier_label}`: {f.evidence_source}{links_md} | {flag_icon} |\n"
 
         md += f"""
 ---

@@ -30,6 +30,10 @@ class MarketBenchmark(BaseModel):
     price_source: str
     confidence_score: float = 0.95
     evidence_url: Optional[str] = None
+    evidence_urls: List[str] = Field(default_factory=list)
+    source_count: int = 1
+    spread_ratio: float = 1.0
+    high_spread: bool = False
     historical_benchmark_range: Optional[str] = None
 
     @field_validator('fair_market_unit_price', 'confidence_score', mode='before')
@@ -58,6 +62,10 @@ class AnomalyFinding(BaseModel):
     audit_notes: str
     evidence_source: str
     evidence_url: str = ""
+    evidence_urls: List[str] = Field(default_factory=list)
+    source_count: int = 1
+    spread_ratio: float = 1.0
+    high_spread: bool = False
     evidence_tier: str = "VERIFIED_MARKET"
     unit: str = ""
     currency: str = "USD"
