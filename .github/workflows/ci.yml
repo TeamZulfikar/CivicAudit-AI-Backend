@@ -41,4 +41,4 @@ jobs:
 
       - name: Run deterministic test suite
         run: |
-          pytest -v tests/test_audit_overhaul.py tests/test_anomaly_engine.py tests/test_procurement_parser.py tests/test_llm_council.py tests/test_dirty_data_edge_cases.py tests/test_mcp_server.py tests/test_forensic_auditor_fixes.py
+          pytest -v tests/test_audit_overhaul.py tests/test_anomaly_engine.py tests/test_procurement_parser.py tests/test_llm_council.py tests/test_dirty_data_edge_cases.py tests/test_mcp_server.py tests/test_forensic_auditor_fixes.py tests/test_market_pricing_universal.py

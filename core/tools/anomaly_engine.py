@@ -22,7 +22,11 @@ class AnomalyEngineTool:
             return "LLM_HEURISTIC_ESTIMATE"
         if "reference catalog" in src or "[reference" in src:
             return "INTERNAL_REFERENCE_CATALOG"
-        if any(k in src for k in ("obscura", "serper", "tavily", "duckduckgo", "live browser", "fresh web")):
+        if any(k in src for k in (
+            "obscura", "serper", "tavily", "duckduckgo",
+            "live browser", "fresh web", "fresh ai google",
+            "fresh ai tavily", "fresh ai web", "google intel",
+        )):
             return "LIVE_WEB_VERIFIED"
         return "INTERNAL_REFERENCE_CATALOG"
 
@@ -122,6 +126,19 @@ class AnomalyEngineTool:
         else:
             src_label = src_clean
 
+        bm_spread_ratio = float(getattr(benchmark, "spread_ratio", 1.0) or 1.0)
+        bm_high_spread = bool(getattr(benchmark, "high_spread", False))
+        bm_urls = list(getattr(benchmark, "evidence_urls", None) or [])
+        bm_url = getattr(benchmark, "evidence_url", "") or ""
+        if bm_url and bm_url.startswith(("http://", "https://")) and bm_url not in bm_urls:
+            bm_urls.insert(0, bm_url)
+        bm_source_count = max(1, int(getattr(benchmark, "source_count", 1) or 1))
+        spread_suffix = (
+            f" [Market Spread Warning: Independent sources differed widely ({bm_spread_ratio:.1f}x); verify exact brand/spec before award.]"
+            if bm_high_spread
+            else ""
+        )
+
         return AnomalyFinding(
             item_id=item.item_id,
             item_name=item.name,
@@ -134,9 +151,13 @@ class AnomalyEngineTool:
             variance_total=max(0.0, effective_variance_total),
             gouging_percentage=eval_gouging_pct,
             risk_level=risk_level,
-            audit_notes=audit_notes + math_suffix,
+            audit_notes=audit_notes + math_suffix + spread_suffix,
             evidence_source=src_label,
-            evidence_url=getattr(benchmark, "evidence_url", "") or "",
+            evidence_url=bm_url,
+            evidence_urls=bm_urls[:4],
+            source_count=bm_source_count,
+            spread_ratio=bm_spread_ratio,
+            high_spread=bm_high_spread,
             evidence_tier=tier,
             unit=norm_unit,
             currency=getattr(item, "currency", "USD"),

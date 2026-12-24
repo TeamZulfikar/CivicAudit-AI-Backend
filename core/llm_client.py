@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import re
+import statistics
 from typing import List, Dict, Any, Optional
 import requests
 from config import AuditConfig
@@ -682,7 +683,7 @@ class LLMClient:
             "'Supply of', 'Providing and fixing', 'Turnkey', internal codes, or verbose warranties), "
             "formulate precise, commercial product search queries suitable for e-commerce and wholesale pricing lookup.\n"
             "Rules:\n"
-            "1. 'primary_query': Extract the exact commercial product name, unit scale/bulk packaging (e.g., '305m Cat6 box', 'per sqm'), and ALL bundle components (e.g., 'Core i7 PC + 24 Monitor + Windows 11 Pro'). Strip internal codes (e.g. CIV-049, IT-008) and tender filler ('Supply of', 'Turnkey basis').\n"
+            "1. 'primary_query': Extract the exact commercial product name, critical numeric specs/capacity/generation (e.g., '2 kVA online double-conversion', '2.0 Ton inverter', '4MP PoE', '13th Gen i7', '12mm', '50kg bag', '1000L', '1:2:4'), unit scale/bulk packaging (e.g., '305m Cat6 box', 'per sqm'), and ALL bundle components (e.g., 'Core i7 PC + 24 Monitor + Windows 11 Pro'). Strip internal codes (e.g. CIV-049, IT-008) and tender filler ('Supply of', 'Turnkey basis').\n"
             "2. 'generic_query': Provide the standard commercial product category name including unit/bundle scale if applicable.\n"
             "Return strictly a JSON object with keys 'primary_query' (str) and 'generic_query' (str). "
             "No conversational markdown, explanation, or commentary."
@@ -742,24 +743,31 @@ class LLMClient:
             f"Target Currency: {target_cur} ({cur_sym}) | Target Unit: 1 {unit_label}.\n"
             f"Active Domain Skill: {domain_rule}\n"
             "Core Extraction Rules:\n"
-            "1. Reject delivery fees, spare parts, toys/mini-models, monthly EMI/lease rates, and unrelated ads.\n"
-            f"2. Prefer prices already listed in {target_cur} and report 'extracted_currency' ('BDT' or 'USD').\n"
+            "1. CONDITION: Extract BRAND-NEW commercial/retail/wholesale prices ONLY (unless the item explicitly asks for used/rental/repair). "
+            "Reject used, refurbished, pre-owned, second-hand, reconditioned, open-box, monthly EMI/installment/lease/rental rates, delivery fees, repair services, spare parts, bags/cases/mounts/brackets/batteries-only, toys/mini-models, and unrelated ads.\n"
+            "2. SPEC & SCOPE PARITY: Match critical capacity/class/generation strictly (e.g., 2.0 Ton != 1.5 Ton; Online Double-Conversion 2 kVA UPS != offline/line-interactive UPS; Core i7 13th Gen != Core i3/i5/old gen; 4MP PoE != 2MP analog; 305m Box != 1m cord; 50kg bag != 1kg; 1:2:4 != 1:3:6; include monitor/OS/pipe/installation if requested).\n"
+            "3. CROSS-SOURCE MEDIAN: Collect ALL trustworthy independent single-unit matching prices into 'matched_prices' (same currency) and report the median as 'extracted_price'. "
+            "If NO snippet genuinely matches the exact product, spec, and brand-new condition, return 'extracted_price': null and 'matched_prices': [] instead of guessing a cheap substitute.\n"
+            f"4. CURRENCY: Prefer prices explicitly listed in {target_cur} and report 'extracted_currency' ('BDT' or 'USD').\n"
             "Return STRICTLY JSON with keys:\n"
-            "- 'extracted_price': float (numeric price for 1 unit in 'extracted_currency', or null if no trustworthy match)\n"
+            "- 'extracted_price': float or null (median single-unit price in 'extracted_currency')\n"
+            "- 'matched_prices': list[float] (each independent matching source's single-unit price in 'extracted_currency')\n"
             "- 'extracted_currency': str ('BDT' or 'USD')\n"
             "- 'confidence': float (0.70 to 0.98)\n"
             "- 'source_title': str (site/product title where price was verified)\n"
-            "- 'source_url': str (URL from the inspected pages, if provided)"
+            "- 'source_url': str (URL from the inspected pages, if provided)\n"
+            "- 'source_urls': list[str] (up to 4 exact URLs from the inspected pages backing 'matched_prices')"
         )
 
         formatted_snippets = []
-        for idx, s in enumerate(snippets[:6], 1):
+        max_body = 1200 if len(snippets) > 6 else 1800
+        for idx, s in enumerate(snippets[:8], 1):
             title = s.get("title", "")
             url = s.get("url", "")
             snippet = s.get("body", "") or s.get("snippet", "")
             if title or snippet:
                 url_part = f" (URL: {url})" if url else ""
-                formatted_snippets.append(f"Source {idx}: [{title}]{url_part}\n{snippet[:1800]}")
+                formatted_snippets.append(f"Source {idx}: [{title}]{url_part}\n{snippet[:max_body]}")
 
         if not formatted_snippets:
             return None
@@ -767,7 +775,7 @@ class LLMClient:
         prompt = (
             f"Product / Item: {product_query}\n"
             f"Required Unit: 1 {unit_label} | Required Currency: {target_cur}\n"
-            f"Tender Quoted Unit Price: {cur_sym}{quoted_unit_price:,.2f}\n\n"
+            f"Tender Quoted Unit Price: {cur_sym}{quoted_unit_price:,.2f} (reference only—do NOT anchor to it)\n\n"
             f"Inspected Browser Pages / Snippets:\n" + "\n---\n".join(formatted_snippets)
         )
 
@@ -785,17 +793,79 @@ class LLMClient:
             cleaned = re.sub(r',\s*\}', '}', cleaned)
             data = json.loads(cleaned)
             if isinstance(data, dict):
+                raw_list = data.get("matched_prices")
+                valid_list: List[float] = []
+                if isinstance(raw_list, list):
+                    for v in raw_list:
+                        fv = safe_float(v, 0.0)
+                        if fv > 0.0:
+                            valid_list.append(fv)
+
+                matched_count = len(valid_list)
+                spread_ratio = 1.0
+                high_spread = False
                 price = safe_float(data.get("extracted_price"), 0.0)
+                if len(valid_list) >= 2:
+                    # Deterministic Python trimmed median prevents LLM arithmetic drift & single-listing outliers
+                    prelim_med = statistics.median(valid_list)
+                    if len(valid_list) >= 3 and prelim_med > 0:
+                        inliers = [p for p in valid_list if (prelim_med * 0.35) <= p <= (prelim_med * 3.0)]
+                        if inliers:
+                            valid_list = inliers
+                    price = round(statistics.median(valid_list), 2)
+                    matched_count = len(valid_list)
+                    min_p = min(valid_list)
+                    max_p = max(valid_list)
+                    if min_p > 0 and len(valid_list) >= 2:
+                        spread_ratio = round(max_p / min_p, 2)
+                        high_spread = spread_ratio > 2.2
+                elif price <= 0.0 and valid_list:
+                    price = round(valid_list[0], 2)
+                    matched_count = 1
+
                 if price > 0.0:
                     ext_cur = str(data.get("extracted_currency") or target_cur).strip().upper()
                     if ext_cur not in ("BDT", "USD"):
                         ext_cur = target_cur
+                    base_conf = safe_float(data.get("confidence"), 0.90)
+                    if matched_count >= 3:
+                        base_conf = max(base_conf, 0.93)
+                    elif matched_count == 1:
+                        base_conf = min(base_conf, 0.88)
+                    if high_spread:
+                        base_conf = min(base_conf, 0.78)
+
+                    # Validate cited source URLs strictly against real inspected snippet URLs (zero hallucinated links)
+                    allowed_urls = {
+                        str(s.get("url") or "").strip()
+                        for s in snippets[:8]
+                        if str(s.get("url") or "").strip().startswith(("http://", "https://"))
+                    }
+                    primary_url = str(data.get("source_url") or "").strip()
+                    if primary_url and allowed_urls and primary_url not in allowed_urls:
+                        primary_url = ""
+                    verified_urls: List[str] = []
+                    if primary_url:
+                        verified_urls.append(primary_url)
+                    raw_urls = data.get("source_urls")
+                    if isinstance(raw_urls, list):
+                        for u in raw_urls:
+                            su = str(u or "").strip()
+                            if su in allowed_urls and su not in verified_urls:
+                                verified_urls.append(su)
+                            if len(verified_urls) >= 4:
+                                break
+
                     return {
                         "fair_price": price,
                         "extracted_currency": ext_cur,
-                        "confidence": min(0.98, max(0.70, safe_float(data.get("confidence"), 0.92))),
+                        "confidence": round(min(0.98, max(0.65, base_conf)), 2),
                         "source_title": str(data.get("source_title", "Live Commercial Web Page")),
-                        "source_url": str(data.get("source_url", "")),
+                        "source_url": primary_url or (verified_urls[0] if verified_urls else ""),
+                        "source_urls": verified_urls,
+                        "matched_count": max(1, matched_count),
+                        "spread_ratio": spread_ratio,
+                        "high_spread": high_spread,
                     }
         except Exception as e:
             logger.warning(f"Failed to parse LLM price extraction: {e}")

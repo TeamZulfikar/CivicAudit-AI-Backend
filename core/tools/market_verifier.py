@@ -9,7 +9,12 @@ from core.models import MarketBenchmark
 from core.llm_client import LLMClient
 from core.tools.type_utils import safe_float
 from config import AuditConfig
-from core.tools.domain_skills import classify_domain, get_domain_skill_brief, normalize_unit
+from core.tools.domain_skills import (
+    DOMAIN_CIVIL,
+    classify_domain,
+    get_domain_skill_brief,
+    normalize_unit,
+)
 
 logger = logging.getLogger("CivicAudit.MarketVerifier")
 
@@ -56,9 +61,34 @@ class MarketVerifierTool:
         re.IGNORECASE,
     )
     _NON_PRICE_SUFFIX_RE = re.compile(
-        r'^\s*(?:off\b|discount\b|cashback\b|shipping\b|delivery\b|rebate\b|coupon\b|deposit\b|down\s*payment\b)',
+        r'^\s*(?:off\b|discount\b|cashback\b|shipping\b|delivery\b|rebate\b|coupon\b|deposit\b|down\s*payment\b|/mo(?:nth)?\b|per\s+month\b|emi\b)',
         re.IGNORECASE,
     )
+    _JUNK_LISTING_RE = re.compile(
+        r'\b(?:used|refurbished|reconditioned|pre[\s-]owned|second[\s-]hand|open[\s-]box|'
+        r'for\s+rent|rental|lease|repair\s+service|service\s+center|wanted|buyback|'
+        r'monthly\s+emi|installment|user\s+manual|service\s+manual|spare\s+parts?|'
+        r'laptop\s+bag|laptop\s+sleeve|carrying\s+case|cooling\s+pad|replacement\s+battery|'
+        r'battery\s+for|charger\s+for|adapter\s+for|remote\s+for|bracket\s+for|cover\s+for|mount\s+for)\b',
+        re.IGNORECASE,
+    )
+    _QUERY_ALLOW_USED_RE = re.compile(r'\b(?:used|refurbished|reconditioned|second[\s-]hand|rental|rent|lease|repair)\b', re.IGNORECASE)
+    _QUERY_ALLOW_ACC_RE = re.compile(r'\b(?:bag|sleeve|case|cover|bracket|mount|stand|spare|battery|charger|adapter|remote|manual|cooling\s+pad)\b', re.IGNORECASE)
+    _CRITICAL_SPEC_RE = re.compile(
+        r'\b(?:'
+        r'\d+(?:\.\d+)?\s*(?:kVA|VA|kW|MW|W|Ton|Tons|BTU|HP|MP|kHz|MHz|GHz|Ltr|Liter|Litre|ml|kg|MT|mm|cm|m|meter|meters|metre|ft|feet|inch|V|Amp|ppm|AWG)(?:\s*(?:Box|Roll|Spool|Drum|Bag|Pack|Set|Ream))?'
+        r'|\d+(?:st|nd|rd|th)\s+gen'
+        r'|core\s*i[3579]'
+        r'|online\s+double[\s-]conversion'
+        r'|double[\s-]conversion'
+        r'|cat\s*6a?|cat\s*5e'
+        r'|[48]k'
+        r'|poe'
+        r'|inverter'
+        r')\b',
+        re.IGNORECASE,
+    )
+    _SORTED_KEYWORD_RULES: Optional[List[Tuple[str, Dict[str, Any]]]] = None
 
     # Comprehensive master procurement benchmark catalog
     BENCHMARK_INDEX: Dict[str, Dict[str, Any]] = {
@@ -273,7 +303,19 @@ class MarketVerifierTool:
             "evidence": "internal://reference-catalog/optical-fiber-cable"
         },
         "online smart ups": {
-            "keywords": ["smart ups", "online ups", "ups 3kva", "ups 2kva", "pure sine wave ups", "online smart ups"],
+            "keywords": [
+                "online double-conversion ups",
+                "double-conversion ups",
+                "online smart ups",
+                "pure sine wave ups",
+                "smart ups",
+                "online ups",
+                "ups 3kva",
+                "ups 2kva",
+                "2 kva ups",
+                "2kva ups",
+                "1kva online ups",
+            ],
             "base_fair_price": 980.0,
             "range": "$800 - $1,250",
             "source": "[Reference Catalog] Commercial Power Protection & Enterprise UPS Schedule",
@@ -435,6 +477,50 @@ class MarketVerifierTool:
         return clean_query if clean_query else item_name
 
     @classmethod
+    def _get_sorted_keyword_rules(cls) -> List[Tuple[str, Dict[str, Any]]]:
+        if cls._SORTED_KEYWORD_RULES is None:
+            rules: List[Tuple[str, Dict[str, Any]]] = []
+            for _cat, meta in cls.BENCHMARK_INDEX.items():
+                for kw in meta["keywords"]:
+                    rules.append((kw, meta))
+            rules.sort(key=lambda x: len(x[0]), reverse=True)
+            cls._SORTED_KEYWORD_RULES = rules
+        return cls._SORTED_KEYWORD_RULES
+
+    @classmethod
+    def _find_category_anchor(cls, text: str) -> Optional[Dict[str, Any]]:
+        if not text:
+            return None
+        lower_t = text.lower()
+        for kw, meta in cls._get_sorted_keyword_rules():
+            if re.search(r'\b' + re.escape(kw) + r'\b', lower_t):
+                return meta
+        return None
+
+    @classmethod
+    def _filter_junk_snippets(cls, snippets: List[Dict[str, str]], query: str = "") -> List[Dict[str, str]]:
+        """Removes obvious used/refurbished/EMI/rental/accessory listings unless requested by the tender."""
+        if not snippets:
+            return []
+        q_allow_used = bool(cls._QUERY_ALLOW_USED_RE.search(query or ""))
+        q_allow_acc = bool(cls._QUERY_ALLOW_ACC_RE.search(query or ""))
+        if q_allow_used and q_allow_acc:
+            return snippets
+        clean: List[Dict[str, str]] = []
+        for s in snippets:
+            title = str(s.get("title") or "")
+            if cls._JUNK_LISTING_RE.search(title):
+                t_low = title.lower()
+                is_used_hit = bool(cls._QUERY_ALLOW_USED_RE.search(t_low)) or any(
+                    k in t_low for k in ("pre-owned", "pre owned", "open box", "open-box", "monthly emi", "installment", "buyback", "wanted")
+                )
+                is_acc_hit = bool(cls._QUERY_ALLOW_ACC_RE.search(t_low)) or "spare part" in t_low
+                if (is_used_hit and not q_allow_used) or (is_acc_hit and not q_allow_acc):
+                    continue
+            clean.append(s)
+        return clean if clean else snippets
+
+    @classmethod
     def get_optimized_queries(
         cls,
         item_name: str,
@@ -444,28 +530,43 @@ class MarketVerifierTool:
     ) -> List[str]:
         """
         AI Forensic Search Query Formulation:
-        Combines deterministic regex normalization with unit-aware and bundle/bulk-preserving fallbacks.
+        Combines deterministic regex normalization with unit-aware, critical-spec
+        (e.g. 2 kVA, 2.0 Ton, 4MP, 305m Box, 13th Gen, 50kg) and bundle-preserving fallbacks.
         """
         heuristic_query = cls._build_search_query(item_name, specification)
         queries: List[str] = []
 
         raw_full = f"{item_name} {specification}".strip()
-        bundle_tags = []
-        length_m = re.search(r'\b(\d+\s*(?:m|meter|meters|ft|feet))\b', raw_full, re.IGNORECASE)
-        if length_m and length_m.group(1).lower() not in heuristic_query.lower():
-            bundle_tags.append(length_m.group(1))
-        if ("monitor" in raw_full.lower() or "windows" in raw_full.lower()) and "monitor" not in heuristic_query.lower():
-            bundle_tags.append("with monitor")
+        spec_tags: List[str] = []
+        seen_tags = set()
+        h_low = heuristic_query.lower()
+
+        # Preserve critical parenthetical/technical specs stripped by _build_search_query (max 4 concise tokens)
+        for m in cls._CRITICAL_SPEC_RE.finditer(raw_full):
+            tok = re.sub(r'\s+', ' ', m.group(0)).strip()
+            tok_norm = tok.lower()
+            if tok_norm in seen_tags or tok_norm in h_low:
+                continue
+            # Avoid redundant single-letter/noisy dimension fragments when base word is already present
+            if re.fullmatch(r'\d+(?:\.\d+)?\s*(?:v|amp|w|mm)', tok_norm) and len(spec_tags) >= 3:
+                continue
+            seen_tags.add(tok_norm)
+            spec_tags.append(tok)
+            if len(spec_tags) >= 4:
+                break
+
+        if ("monitor" in raw_full.lower() or "windows" in raw_full.lower()) and "monitor" not in h_low and "with monitor" not in seen_tags:
+            spec_tags.append("with monitor")
 
         unit_clean = (unit or "").strip()
         specific_uom = unit_clean.lower() in (
             "sqm", "sq.m", "m2", "sqft", "sft", "cum", "cu.m", "m3", "cft",
-            "box", "roll", "spool", "drum", "bag", "kg", "ton", "mt", "rm", "rft", "ltr"
+            "box", "roll", "spool", "drum", "bag", "kg", "ton", "mt", "rm", "rft", "ltr", "ream"
         )
 
         primary = heuristic_query
-        if bundle_tags:
-            primary = f"{heuristic_query} {' '.join(bundle_tags)}".strip()
+        if spec_tags:
+            primary = f"{heuristic_query} {' '.join(spec_tags)}".strip()
         if specific_uom and unit_clean.lower() not in primary.lower():
             primary = f"{primary} per {unit_clean}".strip()
 
@@ -615,15 +716,7 @@ class MarketVerifierTool:
         if not prices:
             return None
 
-        category_anchor = None
-        lower_q = query.lower()
-        for cat, meta in cls.BENCHMARK_INDEX.items():
-            for kw in meta["keywords"]:
-                if re.search(r'\b' + re.escape(kw) + r'\b', lower_q):
-                    category_anchor = meta
-                    break
-            if category_anchor:
-                break
+        category_anchor = cls._find_category_anchor(query)
 
         if category_anchor:
             base = category_anchor["base_fair_price"]
@@ -669,29 +762,39 @@ class MarketVerifierTool:
         elif isinstance(item_name_or_quoted, str):
             item_name = item_name_or_quoted
 
-        lower_name = item_name.lower() if item_name else ""
-        category_anchor = None
-        for cat, meta in cls.BENCHMARK_INDEX.items():
-            for kw in meta["keywords"]:
-                if re.search(r'\b' + re.escape(kw) + r'\b', lower_name):
-                    category_anchor = meta
-                    break
-            if category_anchor:
-                break
+        category_anchor = cls._find_category_anchor(item_name)
 
-        # 1. Grounded category checks when item_name is known
+        # 1. Grounded category checks when item_name is known (covers ALL price tiers, lower + upper bounds)
         if category_anchor:
             base = category_anchor["base_fair_price"]
             # Heavy machinery / hospital capital assets (Excavators, Rollers, Dump Trucks, ICU Ventilators)
-            if base >= 25000.0 and (scraped_price < 8000.0 or scraped_price < base * 0.50):
+            if base >= 25000.0 and (scraped_price < 8000.0 or scraped_price < base * 0.50 or scraped_price > base * 4.5):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for heavy capital asset (base ${base:,.2f}).")
                 return False
-            # Mid-tier equipment (Servers, Smart Boards, Photocopiers)
-            if base >= 2000.0 and scraped_price < 250.0:
+            # Mid-high equipment (Servers, Smart Boards, Photocopiers, Firewalls, Patient Monitors)
+            if 2000.0 <= base < 25000.0 and (scraped_price < max(250.0, base * 0.30) or scraped_price > base * 4.5):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for high-value asset (base ${base:,.2f}).")
                 return False
-            # Small consumable asset (Patch cords, Mice, Bricks)
-            if base <= 20.0 and scraped_price > 350.0:
+            # Standard equipment (Laptops $950, Desktops $750, Online UPS $980, ACs $880, Printers $550, Switches $1100)
+            # Allows genuine budget-tier hardware (e.g. $96 unmanaged 24-port switch quoted at $120) without letting
+            # scrap/used/accessory listings ($148 laptop quoted at $1,058) slip through.
+            if 400.0 <= base < 2000.0:
+                below_floor = scraped_price < base * 0.42
+                matches_budget_tier = (
+                    quoted_price > 0
+                    and scraped_price >= quoted_price * 0.35
+                    and scraped_price >= max(25.0, base * 0.05)
+                )
+                if (below_floor and not matches_budget_tier) or scraped_price > base * 4.0:
+                    logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for equipment asset (base ${base:,.2f}).")
+                    return False
+            # Lower-mid equipment (IP Cameras $140, Chairs $150, Cat6 305m Box $165, Monitors $180)
+            # Uses 0.14x floor to keep genuine regional emerging-market hardware (e.g. BD 4MP Dahua ~$29) while blocking brackets/parts.
+            if 20.0 < base < 400.0 and (scraped_price < base * 0.14 or scraped_price > base * 4.5):
+                logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for mid-tier item (base ${base:,.2f}).")
+                return False
+            # Small consumable asset (Patch cords, Mice, HDMI cables)
+            if base <= 20.0 and (scraped_price > 350.0 or scraped_price < max(0.10, base * 0.15)):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for small consumable asset (base ${base:,.2f}).")
                 return False
 
@@ -726,15 +829,19 @@ class MarketVerifierTool:
         unit = getattr(cls._SEARCH_CTX, "unit", "") or ""
         target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
         domain_skill = getattr(cls._SEARCH_CTX, "domain_skill", "") or ""
+        anchor_name = (getattr(cls._SEARCH_CTX, "item_name", "") or "").strip() or query
         fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
         quoted_native = getattr(cls._SEARCH_CTX, "quoted_native", None)
         quoted_for_ai = float(quoted_native) if quoted_native is not None else quoted_price
         quoted_usd = (quoted_for_ai / fx) if (target_cur == "BDT" and quoted_for_ai > 0) else quoted_price
 
+        # Pre-filter obvious used/refurbished/EMI/rental/accessory listings unless tender asks for them
+        snippets = cls._filter_junk_snippets(snippets, anchor_name)
+
         if LLMClient.is_available():
             try:
                 ai_extract = LLMClient.extract_price_from_search_snippets(
-                    query,
+                    anchor_name,
                     snippets,
                     quoted_for_ai,
                     unit=unit,
@@ -745,12 +852,26 @@ class MarketVerifierTool:
                     raw_fair = float(ai_extract["fair_price"])
                     ext_cur = str(ai_extract.get("extracted_currency") or target_cur).strip().upper()
                     fair_usd = (raw_fair / fx) if ext_cur == "BDT" else raw_fair
-                    if cls._is_price_sane(fair_usd, query, quoted_usd):
+                    if cls._is_price_sane(fair_usd, anchor_name, quoted_usd):
+                        m_cnt = int(ai_extract.get("matched_count") or 1)
+                        spread_ratio = float(ai_extract.get("spread_ratio") or 1.0)
+                        high_spread = bool(ai_extract.get("high_spread", False))
+                        src_title = ai_extract.get("source_title", provider_name)
+                        cnt_tag = f"{m_cnt} sources; " if m_cnt > 1 else ""
+                        spread_tag = f" [High Spread {spread_ratio:.1f}x]" if high_spread else ""
+                        ev_url = ai_extract.get("source_url") or default_url
+                        ev_urls = [u for u in (ai_extract.get("source_urls") or []) if u]
+                        if ev_url and ev_url.startswith(("http://", "https://")) and ev_url not in ev_urls:
+                            ev_urls.insert(0, ev_url)
                         return {
                             "fair_price": round(raw_fair, 2),
                             "currency": ext_cur,
-                            "source": f"{ai_source_prefix} ({ai_extract.get('source_title', provider_name)})",
-                            "evidence": ai_extract.get("source_url") or default_url,
+                            "source": f"{ai_source_prefix} ({cnt_tag}{src_title}){spread_tag}",
+                            "evidence": ev_url,
+                            "evidence_urls": ev_urls[:4],
+                            "matched_count": m_cnt,
+                            "spread_ratio": spread_ratio,
+                            "high_spread": high_spread,
                             "confidence": ai_extract["confidence"],
                         }
             except Exception as e:
@@ -759,34 +880,59 @@ class MarketVerifierTool:
         target_pool: List[float] = []
         bdt_pool: List[float] = []
         usd_pool: List[float] = []
+        bdt_urls: List[str] = []
+        usd_urls: List[str] = []
         for s in snippets:
             combined = f"{s.get('title', '')} {s.get('body', '') or s.get('snippet', '')}"
+            s_url = str(s.get("url") or "").strip()
             cand, c_cur = cls._extract_snippet_prices(combined, unit=unit, target_currency=target_cur)
-            if c_cur == "BDT":
-                bdt_pool.extend(cand)
-            else:
-                usd_pool.extend(cand)
+            if cand:
+                if c_cur == "BDT":
+                    bdt_pool.extend(cand)
+                    if s_url.startswith(("http://", "https://")) and s_url not in bdt_urls:
+                        bdt_urls.append(s_url)
+                else:
+                    usd_pool.extend(cand)
+                    if s_url.startswith(("http://", "https://")) and s_url not in usd_urls:
+                        usd_urls.append(s_url)
 
         if target_cur == "BDT" and bdt_pool:
-            target_pool, det_cur = bdt_pool, "BDT"
+            target_pool, det_cur, pool_urls = bdt_pool, "BDT", bdt_urls
         elif target_cur == "USD" and usd_pool:
-            target_pool, det_cur = usd_pool, "USD"
+            target_pool, det_cur, pool_urls = usd_pool, "USD", usd_urls
         elif bdt_pool:
-            target_pool, det_cur = bdt_pool, "BDT"
+            target_pool, det_cur, pool_urls = bdt_pool, "BDT", bdt_urls
         else:
-            target_pool, det_cur = usd_pool, "USD"
+            target_pool, det_cur, pool_urls = usd_pool, "USD", usd_urls
 
         quoted_in_det = (quoted_usd * fx) if det_cur == "BDT" else quoted_usd
-        fair_price = cls._filter_and_aggregate_prices(target_pool, query, quoted_in_det)
+        fair_price = cls._filter_and_aggregate_prices(target_pool, anchor_name, quoted_in_det)
         if fair_price and fair_price > 0:
             fair_usd = (fair_price / fx) if det_cur == "BDT" else fair_price
-            if cls._is_price_sane(fair_usd, query, quoted_usd):
+            if cls._is_price_sane(fair_usd, anchor_name, quoted_usd):
+                src_cnt = max(1, len(pool_urls) if pool_urls else len(target_pool))
+                spread_ratio = 1.0
+                high_spread = False
+                if len(target_pool) >= 2 and min(target_pool) > 0:
+                    spread_ratio = round(max(target_pool) / min(target_pool), 2)
+                    high_spread = spread_ratio > 2.2
+                base_conf = 0.95 if provider_name != "DuckDuckGo Lite" else 0.90
+                if src_cnt == 1:
+                    base_conf = min(base_conf, 0.85)
+                if high_spread:
+                    base_conf = min(base_conf, 0.76)
+                spread_tag = f" [High Spread {spread_ratio:.1f}x]" if high_spread else ""
+                ev_url = pool_urls[0] if pool_urls else default_url
                 return {
                     "fair_price": fair_price,
                     "currency": det_cur,
-                    "source": f"Fresh {provider_name} Intel ({len(target_pool)} market data points)",
-                    "evidence": default_url,
-                    "confidence": 0.95 if provider_name != "DuckDuckGo Lite" else 0.90,
+                    "source": f"Fresh {provider_name} Intel ({src_cnt} sources, {len(target_pool)} data points){spread_tag}",
+                    "evidence": ev_url,
+                    "evidence_urls": pool_urls[:4] if pool_urls else ([ev_url] if ev_url.startswith(("http://", "https://")) else []),
+                    "matched_count": src_cnt,
+                    "spread_ratio": spread_ratio,
+                    "high_spread": high_spread,
+                    "confidence": round(base_conf, 2),
                 }
         return None
 
@@ -848,9 +994,13 @@ class MarketVerifierTool:
             "X-API-KEY": api_key,
             "Content-Type": "application/json"
         }
-        payload = {"q": cls._build_engine_query(query)}
+        target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
+        payload: Dict[str, Any] = {"q": cls._build_engine_query(query), "num": 8}
+        if target_cur == "BDT":
+            payload["gl"] = "bd"
+            payload["hl"] = "en"
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=3.5)
+            resp = requests.post(url, headers=headers, json=payload, timeout=5.5)
             if resp.status_code == 200:
                 data = resp.json()
                 snippets = []
@@ -875,8 +1025,10 @@ class MarketVerifierTool:
                     snippets,
                     quoted_price,
                 )
+            else:
+                logger.warning(f"Serper API returned HTTP {resp.status_code}: {resp.text[:160]}")
         except Exception as e:
-            logger.debug(f"Serper search failed: {e}")
+            logger.warning(f"Serper search failed: {e}")
         return None
 
     @classmethod
@@ -1073,8 +1225,56 @@ class MarketVerifierTool:
                         page_data = page.evaluate("""() => {
                             const title = document.title || '';
                             const h1 = document.querySelector('h1')?.innerText || '';
-                            const body = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
-                            return { title: (h1 || title).slice(0, 160), body: body.slice(0, 2200) };
+                            const structured = [];
+                            function collectProductNodes(node) {
+                                if (!node || typeof node !== 'object') return;
+                                if (Array.isArray(node)) {
+                                    for (const el of node) collectProductNodes(el);
+                                    return;
+                                }
+                                if (node['@graph']) collectProductNodes(node['@graph']);
+                                const t = node['@type'];
+                                const isProd = t === 'Product' || (Array.isArray(t) && t.includes('Product'));
+                                if (isProd && node.offers) {
+                                    const offers = Array.isArray(node.offers) ? node.offers : [node.offers];
+                                    for (const off of offers) {
+                                        if (!off || typeof off !== 'object') continue;
+                                        const cond = String(off.itemCondition || '');
+                                        if (/UsedCondition|RefurbishedCondition|DamagedCondition/i.test(cond)) continue;
+                                        const p = off.price ?? off.lowPrice ?? '';
+                                        const cur = String(off.priceCurrency || '');
+                                        const avail = String(off.availability || '').split('/').pop() || '';
+                                        if (p !== '' && p !== null) {
+                                            structured.push(
+                                                `Name=${String(node.name || h1 || title).slice(0, 120)} | Price=${cur} ${p}`.trim()
+                                                + (cond ? ` | Condition=${cond.split('/').pop()}` : '')
+                                                + (avail ? ` | Stock=${avail}` : '')
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+                                try {
+                                    const parsed = JSON.parse(script.textContent || '{}');
+                                    collectProductNodes(parsed);
+                                } catch (e) {}
+                            }
+                            if (structured.length === 0) {
+                                const ogPrice = document.querySelector('meta[property="product:price:amount"], meta[name="twitter:data1"]')?.getAttribute('content') || '';
+                                const ogCur = document.querySelector('meta[property="product:price:currency"]')?.getAttribute('content') || '';
+                                if (ogPrice && /\\d/.test(ogPrice)) {
+                                    structured.push(`Name=${(h1 || title).slice(0, 120)} | Price=${ogCur} ${ogPrice}`.trim());
+                                }
+                            }
+                            const bodyRaw = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+                            const prefix = structured.length > 0
+                                ? `[STRUCTURED PRODUCT DATA: ${structured.slice(0, 3).join(' ;; ')}] `
+                                : '';
+                            return {
+                                title: (h1 || title).slice(0, 160),
+                                body: (prefix + bodyRaw).slice(0, 2400),
+                            };
                         }""")
                         if page_data and page_data.get("body"):
                             body_low = (page_data.get("body") or "").lower()
@@ -1137,6 +1337,7 @@ class MarketVerifierTool:
         unit: str = "",
         currency: str = "USD",
         domain_skill: str = "",
+        item_name: str = "",
     ) -> Optional[Dict[str, Any]]:
         if not query:
             return None
@@ -1170,26 +1371,86 @@ class MarketVerifierTool:
         cls._SEARCH_CTX.currency = currency
         cls._SEARCH_CTX.domain_skill = domain_skill
         cls._SEARCH_CTX.quoted_native = quoted_price
+        cls._SEARCH_CTX.item_name = item_name or (query_list[0] if query_list else "")
+        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
+        warn_pct = float(getattr(AuditConfig, "WARNING_THRESHOLD_PERCENT", 30.0) or 30.0)
+        quoted_usd = (quoted_price / fx) if (currency.upper() == "BDT" and quoted_price > 0) else quoted_price
         try:
-            for q in query_list[:2]:
+            for q_idx, q in enumerate(query_list[:2]):
                 if not q or not str(q).strip():
                     continue
                 cleaned_q = str(q).strip()
-                for search_fn in providers:
+                for p_idx, search_fn in enumerate(providers):
                     if search_fn is call_obscura:
                         res = search_fn(cleaned_q, quoted_price)
                     else:
                         # External USD search APIs expect USD-scaled quoted_price
-                        fx = float(getattr(AuditConfig, "FX_BDT_PER_USD", 124.75) or 124.75)
                         qp_usd = (quoted_price / fx) if (currency.upper() == "BDT" and quoted_price > 0) else quoted_price
                         res = search_fn(cleaned_q, qp_usd)
-                    if res:
-                        return res
+                    if not res:
+                        continue
+
+                    # High-stakes anomaly double-check: if 1 single live source accuses vendor of >WARNING% overcharge,
+                    # run at most ONE alternate provider probe before finalizing (zero extra calls on COMPLIANT/multi-source items).
+                    res_cur = str(res.get("currency") or currency or "USD").upper()
+                    res_val = float(res.get("fair_price") or 0.0)
+                    res_usd = (res_val / fx) if res_cur == "BDT" else res_val
+                    implies_flagged = (
+                        quoted_usd > 0
+                        and res_usd > 0
+                        and ((quoted_usd - res_usd) / res_usd) * 100.0 > warn_pct
+                    )
+                    explicit_single_source = ("matched_count" in res and int(res.get("matched_count") or 0) == 1)
+                    if implies_flagged and explicit_single_source and len(providers) > 1:
+                        alt_res = None
+                        verify_q = query_list[1].strip() if (q_idx == 0 and len(query_list) > 1 and query_list[1].strip()) else cleaned_q
+                        for alt_idx, alt_fn in enumerate(providers):
+                            if alt_idx == p_idx:
+                                continue
+                            # Do not re-hit an earlier provider that already failed on the exact same query
+                            if verify_q == cleaned_q and alt_idx < p_idx:
+                                continue
+                            if alt_fn is call_obscura:
+                                alt_res = alt_fn(verify_q, quoted_price)
+                            else:
+                                alt_res = alt_fn(verify_q, quoted_usd)
+                            if alt_res:
+                                break
+                        if alt_res and float(alt_res.get("fair_price") or 0.0) > 0:
+                            alt_cur = str(alt_res.get("currency") or currency or "USD").upper()
+                            alt_val = float(alt_res["fair_price"])
+                            alt_in_res_cur = alt_val
+                            if alt_cur != res_cur:
+                                alt_in_res_cur = (alt_val * fx) if (res_cur == "BDT" and alt_cur == "USD") else (alt_val / fx)
+                            combined_vals = [res_val, alt_in_res_cur]
+                            merged_price = round(statistics.median(combined_vals), 2)
+                            spread_r = round(max(combined_vals) / min(combined_vals), 2) if min(combined_vals) > 0 else 1.0
+                            is_high_spread = spread_r > 2.2
+                            merged_urls: List[str] = []
+                            for u in (res.get("evidence_urls") or [res.get("evidence", "")]) + (alt_res.get("evidence_urls") or [alt_res.get("evidence", "")]):
+                                su = str(u or "").strip()
+                                if su.startswith(("http://", "https://")) and su not in merged_urls:
+                                    merged_urls.append(su)
+                            merged_cnt = max(2, int(res.get("matched_count") or 1) + int(alt_res.get("matched_count") or 1))
+                            tag = f" [High Spread {spread_r:.1f}x]" if is_high_spread else " [Cross-Verified]"
+                            res = {
+                                **res,
+                                "fair_price": merged_price,
+                                "source": f"{res['source']} + Alt Check ({merged_cnt} sources){tag}",
+                                "evidence_urls": merged_urls[:4],
+                                "evidence": res.get("evidence") or (merged_urls[0] if merged_urls else ""),
+                                "matched_count": merged_cnt,
+                                "spread_ratio": spread_r,
+                                "high_spread": is_high_spread,
+                                "confidence": round(min(float(res.get("confidence", 0.85)), 0.78) if is_high_spread else max(float(res.get("confidence", 0.85)), 0.92), 2),
+                            }
+                    return res
         finally:
             cls._SEARCH_CTX.unit = ""
             cls._SEARCH_CTX.currency = "USD"
             cls._SEARCH_CTX.domain_skill = ""
             cls._SEARCH_CTX.quoted_native = None
+            cls._SEARCH_CTX.item_name = ""
 
         return None
 
@@ -1247,13 +1508,26 @@ class MarketVerifierTool:
             fair_out = round(raw_val, 2)
             src = src_base
 
+        ev_urls = [str(u).strip() for u in (live_result.get("evidence_urls") or []) if str(u).strip()]
+        primary_ev = str(live_result.get("evidence") or "").strip()
+        if primary_ev.startswith(("http://", "https://")) and primary_ev not in ev_urls:
+            ev_urls.insert(0, primary_ev)
+        spread_r = float(live_result.get("spread_ratio") or 1.0)
+        high_sp = bool(live_result.get("high_spread", False))
+        src_cnt = max(1, int(live_result.get("matched_count") or len(ev_urls) or 1))
+        h_label = f"{history_label} | High market spread ({spread_r:.1f}x)" if high_sp else history_label
+
         return MarketBenchmark(
             item_name=item_name,
             fair_market_unit_price=fair_out,
             price_source=src,
             confidence_score=live_result["confidence"],
-            evidence_url=live_result["evidence"],
-            historical_benchmark_range=history_label,
+            evidence_url=primary_ev,
+            evidence_urls=ev_urls[:4],
+            source_count=src_cnt,
+            spread_ratio=spread_r,
+            high_spread=high_sp,
+            historical_benchmark_range=h_label,
         )
 
     @classmethod
@@ -1289,16 +1563,30 @@ class MarketVerifierTool:
         if is_bdt:
             sor_match = cls._match_pwd_sor(item_name, specification, unit=unit, zone=active_zone)
             if sor_match and sor_match.get("fair_bdt", 0) > 0:
-                fair_bdt = float(sor_match["fair_bdt"])
-                cat_label = "E/M" if sor_match.get("catalogue") == "em" else "Civil"
-                return MarketBenchmark(
-                    item_name=item_name,
-                    fair_market_unit_price=round(fair_bdt, 2),
-                    price_source=f"PWD SoR 2022 ({cat_label}) {sor_match['code']} [{sor_match.get('zone_label', active_zone)}]",
-                    confidence_score=min(0.98, max(0.80, float(sor_match.get("score", 0.90)))),
-                    evidence_url="https://pwd.gov.bd/",
-                    historical_benchmark_range=sor_match.get("evidence", "PWD SoR 2022")[:180],
+                raw_score = float(sor_match.get("score", 0.0) or 0.0)
+                min_sor_score = 0.30 if item_domain == DOMAIN_CIVIL else 0.52
+                item_low = f"{item_name} {specification}".lower()
+                sor_ctx_low = f"{sor_match.get('chapter_name', '')} {sor_match.get('sor_description', '')} {sor_match.get('evidence', '')}".lower()
+                cross_system_mismatch = (
+                    ("car parking" in sor_ctx_low and "parking" not in item_low)
+                    or ("server pc" in sor_ctx_low and "server" not in item_low and ("desktop" in item_low or "workstation" in item_low))
                 )
+                if raw_score >= min_sor_score and not cross_system_mismatch:
+                    fair_bdt = float(sor_match["fair_bdt"])
+                    cat_label = "E/M" if sor_match.get("catalogue") == "em" else "Civil"
+                    return MarketBenchmark(
+                        item_name=item_name,
+                        fair_market_unit_price=round(fair_bdt, 2),
+                        price_source=f"PWD SoR 2022 ({cat_label}) {sor_match['code']} [{sor_match.get('zone_label', active_zone)}]",
+                        confidence_score=round(min(0.98, max(0.55, raw_score)), 2),
+                        evidence_url="https://pwd.gov.bd/",
+                        historical_benchmark_range=sor_match.get("evidence", "PWD SoR 2022")[:180],
+                    )
+                else:
+                    logger.info(
+                        f"Skipping low-confidence/mismatched PWD SoR hit {sor_match.get('code')} "
+                        f"(score={raw_score:.2f}, domain={item_domain}, mismatch={cross_system_mismatch}) for '{item_name[:60]}'"
+                    )
 
         search_queries = cls.get_optimized_queries(item_name, specification, unit=unit)
         primary_query = search_queries[0] if search_queries else item_name
@@ -1310,6 +1598,7 @@ class MarketVerifierTool:
             unit=unit,
             currency=target_cur,
             domain_skill=skill_brief,
+            item_name=item_name,
         )
         if live_result:
             bm = cls._build_live_benchmark(item_name, live_result, is_bdt, fx, quoted_usd)
@@ -1374,6 +1663,7 @@ class MarketVerifierTool:
                         unit=unit,
                         currency=target_cur,
                         domain_skill=skill_brief,
+                        item_name=item_name,
                     )
                     if live_result:
                         bm = cls._build_live_benchmark(
