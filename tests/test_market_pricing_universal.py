@@ -394,3 +394,45 @@ def test_criminal_citation_gate_and_multisource_markdown_links():
     assert "[Source 1](https://site-a.example/cam)" in md
     assert "[Source 2](https://site-b.example/cam)" in md
 
+
+def test_bundle_anchor_head_priority_and_clean_queries(monkeypatch):
+    monkeypatch.setattr(LLMClient, "is_available", classmethod(lambda cls: False))
+
+    desktop_desc = (
+        'Desktop Workstation PC: Intel Core i7 (14th Gen, 20-Core), 16GB DDR5 RAM, '
+        '1TB NVMe M.2 SSD, 24" IPS FHD Monitor, USB Keyboard & Optical Mouse, Licensed Windows 11 Pro.'
+    )
+    laptop_desc = (
+        'Business Laptop Computer: Intel Core i7 (13th Gen), 16GB DDR4 RAM, '
+        '512GB NVMe SSD, 15.6" FHD Display, Licensed Windows 11 Pro.'
+    )
+    printer_desc = (
+        'Enterprise Laser Printer: Heavy-duty Monochrome Network Laser Printer '
+        '(Print speed up to 40 ppm, Auto Duplex, Ethernet + Wi-Fi, 250-sheet tray).'
+    )
+
+    # Head-first anchor stops 'Optical Mouse' ($4.50) from hijacking 'Desktop Workstation PC' ($750)
+    a_desk = MarketVerifierTool._find_category_anchor(desktop_desc)
+    assert a_desk is not None and a_desk["evidence"] == "internal://reference-catalog/commercial-desktop"
+    assert MarketVerifierTool._is_price_sane(231.66, desktop_desc, 1106.0) is False  # monitor-only price rejected!
+    assert MarketVerifierTool._is_price_sane(950.0, desktop_desc, 1106.0) is True
+
+    # Standalone optical mouse still matches optical-mouse ($4.50)
+    a_mouse = MarketVerifierTool._find_category_anchor("Optical Mouse: Wired USB 1000 DPI")
+    assert a_mouse is not None and a_mouse["evidence"] == "internal://reference-catalog/optical-mouse"
+
+    # Laptop queries must NEVER include 'with monitor', and verbose titles compact cleanly
+    q_lap = MarketVerifierTool.get_optimized_queries(laptop_desc, unit="Each")[0]
+    assert "with monitor" not in q_lap.lower()
+    assert "core i7" in q_lap.lower() and "13th gen" in q_lap.lower()
+    assert len(q_lap.split()) <= 14
+
+    q_desk = MarketVerifierTool.get_optimized_queries(desktop_desc, unit="Each")[0]
+    assert "with monitor" in q_desk.lower()
+    assert "core i7" in q_desk.lower() and "14th gen" in q_desk.lower()
+    assert len(q_desk.split()) <= 14
+
+    q_print = MarketVerifierTool.get_optimized_queries(printer_desc, unit="Each")[0]
+    assert "40 ppm" in q_print.lower() and "duplex" in q_print.lower()
+
+

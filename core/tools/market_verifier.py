@@ -76,13 +76,14 @@ class MarketVerifierTool:
     _QUERY_ALLOW_ACC_RE = re.compile(r'\b(?:bag|sleeve|case|cover|bracket|mount|stand|spare|battery|charger|adapter|remote|manual|cooling\s+pad)\b', re.IGNORECASE)
     _CRITICAL_SPEC_RE = re.compile(
         r'\b(?:'
-        r'\d+(?:\.\d+)?\s*(?:kVA|VA|kW|MW|W|Ton|Tons|BTU|HP|MP|kHz|MHz|GHz|Ltr|Liter|Litre|ml|kg|MT|mm|cm|m|meter|meters|metre|ft|feet|inch|V|Amp|ppm|AWG)(?:\s*(?:Box|Roll|Spool|Drum|Bag|Pack|Set|Ream))?'
+        r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:kVA|VA|kW|MW|W|Ton|Tons|BTU|HP|MP|kHz|MHz|GHz|Ltr|Liter|Litre|ml|kg|MT|mm|cm|m|meter|meters|metre|ft|feet|inch|V|Amp|ppm|AWG)(?:\s*(?:Box|Roll|Spool|Drum|Bag|Pack|Set|Ream))?'
         r'|\d+(?:st|nd|rd|th)\s+gen'
         r'|core\s*i[3579]'
         r'|online\s+double[\s-]conversion'
         r'|double[\s-]conversion'
         r'|cat\s*6a?|cat\s*5e'
         r'|[48]k'
+        r'|auto\s+duplex|duplex'
         r'|poe'
         r'|inverter'
         r')\b',
@@ -231,7 +232,19 @@ class MarketVerifierTool:
             "evidence": "internal://reference-catalog/commercial-laptop"
         },
         "desktop": {
-            "keywords": ["commercial desktop pc", "desktop pc", "commercial desktop", "desktop computer", "workstation tower", "optiplex", "tower pc"],
+            "keywords": [
+                "desktop workstation pc",
+                "desktop workstation",
+                "workstation pc",
+                "tower workstation",
+                "commercial desktop pc",
+                "desktop pc",
+                "commercial desktop",
+                "desktop computer",
+                "workstation tower",
+                "optiplex",
+                "tower pc",
+            ],
             "base_fair_price": 750.0,
             "range": "$600 - $900",
             "source": "[Reference Catalog] State IT Framework Wholesale Pricing",
@@ -489,10 +502,21 @@ class MarketVerifierTool:
 
     @classmethod
     def _find_category_anchor(cls, text: str) -> Optional[Dict[str, Any]]:
+        """
+        Matches the PRIMARY asset category in BENCHMARK_INDEX.
+        Checks the title head (before ':', '+', ',', ' with ', or '(') FIRST so bundled
+        accessories (e.g. 'Desktop Workstation PC: ... Optical Mouse') never hijack the anchor.
+        """
         if not text:
             return None
+        rules = cls._get_sorted_keyword_rules()
+        head = re.split(r'[:+,(\n]|\bwith\b', text, maxsplit=1, flags=re.IGNORECASE)[0].strip().lower()
+        if len(head) >= 4:
+            for kw, meta in rules:
+                if re.search(r'\b' + re.escape(kw) + r'\b', head):
+                    return meta
         lower_t = text.lower()
-        for kw, meta in cls._get_sorted_keyword_rules():
+        for kw, meta in rules:
             if re.search(r'\b' + re.escape(kw) + r'\b', lower_t):
                 return meta
         return None
@@ -537,9 +561,37 @@ class MarketVerifierTool:
         queries: List[str] = []
 
         raw_full = f"{item_name} {specification}".strip()
+        raw_low = raw_full.lower()
         spec_tags: List[str] = []
         seen_tags = set()
         h_low = heuristic_query.lower()
+
+        # When a verbose tender description uses "Title: long comma-separated spec list...",
+        # compact the primary search query to crisp Google-friendly tokens (~8-12 words).
+        base_query = heuristic_query
+        if ":" in heuristic_query and len(heuristic_query.split()) > 10:
+            head_part = heuristic_query.split(":", 1)[0].strip(" ,;-.")
+            if len(head_part) >= 4:
+                base_query = head_part
+                h_low = base_query.lower()
+                # Keep core hardware/product tier tokens from full description (max 4 extra tokens)
+                for m in re.finditer(
+                    r'\b(?:core\s*i[3579]|ryzen\s*[3579]|\d+(?:st|nd|rd|th)\s+gen|\d+\s*(?:gb|tb)|'
+                    r'auto\s+duplex|duplex|monochrome|poe|inverter|double[\s-]conversion)\b',
+                    raw_full,
+                    re.IGNORECASE,
+                ):
+                    tok = re.sub(r'\s+', ' ', m.group(0)).strip()
+                    tn = tok.lower()
+                    if tn not in seen_tags and tn not in h_low:
+                        seen_tags.add(tn)
+                        spec_tags.append(tok)
+                    if len(spec_tags) >= 4:
+                        break
+        else:
+            # Clean stray punctuation before appending spec tags
+            base_query = re.sub(r'\s+[\.,;:]+', '', heuristic_query).strip(" ,;-.")
+            h_low = base_query.lower()
 
         # Preserve critical parenthetical/technical specs stripped by _build_search_query (max 4 concise tokens)
         for m in cls._CRITICAL_SPEC_RE.finditer(raw_full):
@@ -552,10 +604,13 @@ class MarketVerifierTool:
                 continue
             seen_tags.add(tok_norm)
             spec_tags.append(tok)
-            if len(spec_tags) >= 4:
+            if len(spec_tags) >= 6:
                 break
 
-        if ("monitor" in raw_full.lower() or "windows" in raw_full.lower()) and "monitor" not in h_low and "with monitor" not in seen_tags:
+        # Append "with monitor" ONLY for desktop/workstation bundles that actually include a monitor — NEVER laptops!
+        is_laptop = any(k in raw_low for k in ("laptop", "notebook", "ultrabook", "macbook", "thinkpad"))
+        is_desktop = any(k in raw_low for k in ("desktop", "workstation"))
+        if is_desktop and not is_laptop and "monitor" in raw_low and "monitor" not in h_low and "with monitor" not in seen_tags:
             spec_tags.append("with monitor")
 
         unit_clean = (unit or "").strip()
@@ -564,15 +619,17 @@ class MarketVerifierTool:
             "box", "roll", "spool", "drum", "bag", "kg", "ton", "mt", "rm", "rft", "ltr", "ream"
         )
 
-        primary = heuristic_query
+        primary = base_query
         if spec_tags:
-            primary = f"{heuristic_query} {' '.join(spec_tags)}".strip()
+            primary = f"{base_query} {' '.join(spec_tags)}".strip()
         if specific_uom and unit_clean.lower() not in primary.lower():
             primary = f"{primary} per {unit_clean}".strip()
 
         if primary:
             queries.append(primary)
-        if heuristic_query and heuristic_query not in queries:
+        if base_query and base_query not in queries:
+            queries.append(base_query)
+        if heuristic_query and heuristic_query not in queries and len(heuristic_query.split()) <= 14:
             queries.append(heuristic_query)
 
         # Simplified query fallback without generation/mount/filler specs
@@ -1605,27 +1662,26 @@ class MarketVerifierTool:
             if bm:
                 return bm
 
-        # 2. Match against Master Procurement Schedules (Federal, State PWD & Healthcare Baseline)
-        combined_text = f"{' '.join(search_queries)} {item_name} {specification}".lower()
-        best_match = None
+        # 2. Match against Master Procurement Schedules (title head checked first to avoid accessory hijack)
+        best_match = cls._find_category_anchor(item_name)
+        if best_match:
+            bp = best_match["base_fair_price"]
+            if (quoted_usd > 5000.0 and bp < 200.0) or (quoted_usd >= 100.0 and bp < 20.0 and "cord" not in item_name.lower()) or (0 < quoted_usd < 20.0 and bp > 500.0):
+                best_match = None
 
-        all_keyword_rules = []
-        for category_key, meta in cls.BENCHMARK_INDEX.items():
-            for kw in meta["keywords"]:
-                all_keyword_rules.append((kw, meta))
-        all_keyword_rules.sort(key=lambda x: len(x[0]), reverse=True)
-
-        for kw, meta in all_keyword_rules:
-            if re.search(r'\b' + re.escape(kw) + r'\b', combined_text):
-                base_price = meta["base_fair_price"]
-                if quoted_usd > 5000.0 and base_price < 200.0:
-                    continue
-                if quoted_usd >= 100.0 and base_price < 20.0 and "cord" not in item_name.lower():
-                    continue
-                if quoted_usd > 0 and quoted_usd < 20.0 and base_price > 500.0:
-                    continue
-                best_match = meta
-                break
+        if not best_match:
+            combined_text = f"{' '.join(search_queries)} {item_name} {specification}".lower()
+            for kw, meta in cls._get_sorted_keyword_rules():
+                if re.search(r'\b' + re.escape(kw) + r'\b', combined_text):
+                    base_price = meta["base_fair_price"]
+                    if quoted_usd > 5000.0 and base_price < 200.0:
+                        continue
+                    if quoted_usd >= 100.0 and base_price < 20.0 and "cord" not in item_name.lower():
+                        continue
+                    if quoted_usd > 0 and quoted_usd < 20.0 and base_price > 500.0:
+                        continue
+                    best_match = meta
+                    break
 
         if best_match:
             base_usd = float(best_match["base_fair_price"])
