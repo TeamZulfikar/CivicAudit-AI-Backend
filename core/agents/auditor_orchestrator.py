@@ -412,7 +412,7 @@ class CivicAuditOrchestrator:
             title=title,
             procuring_entity=procuring_entity,
             findings=findings,
-            currency=getattr(line_items[0], "currency", "USD") if line_items else "USD",
+            currency=getattr(line_items[0], "currency", "USD") if line_items else (explicit_cur or "USD"),
         )
 
         cur_sym = "৳" if getattr(dossier, "currency", "USD") == "BDT" else "$"
