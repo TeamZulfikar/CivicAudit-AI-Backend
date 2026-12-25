@@ -1,9 +1,13 @@
 import os
 import re
+import json
+import html as html_lib
 import logging
 import statistics
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, Optional, List, Union, Tuple
+from urllib.parse import urlparse
 import requests
 from core.models import MarketBenchmark
 from core.llm_client import LLMClient
@@ -1053,17 +1057,247 @@ class MarketVerifierTool:
         return None
 
     @classmethod
-    def _build_engine_query(cls, query: str) -> str:
-        target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
-        unit = getattr(cls._SEARCH_CTX, "unit", "") or ""
+    def _build_engine_query(
+        cls,
+        query: str,
+        target_cur: Optional[str] = None,
+        unit: Optional[str] = None,
+    ) -> str:
+        cur = (target_cur or getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
+        u = unit if unit is not None else (getattr(cls._SEARCH_CTX, "unit", "") or "")
         unit_hint = (
-            f" per {unit}"
-            if unit and unit.lower() not in query.lower() and unit.lower() not in ("unit", "each", "nos", "pcs")
+            f" per {u}"
+            if u and u.lower() not in query.lower() and u.lower() not in ("unit", "each", "nos", "pcs")
             else ""
         )
-        if target_cur == "BDT":
+        if cur == "BDT":
             return f"{query}{unit_hint} price in Bangladesh BDT"
         return f"{query}{unit_hint} wholesale price USD"
+
+    _BD_PREFERRED_DOMAINS = (
+        "startech.com.bd", "ryans.com", "ryanscomputers.com", "techlandbd.com",
+        "ultratech.com.bd", "skyland.com.bd", "pickaboo.com", "hatil.com",
+        "otobi.com", "waltonbd.com", "singerbd.com", "transcomdigital.com",
+        "bestelectronics.com.bd", "chaldal.com", "othoba.com", "daraz.com.bd",
+        "bdstall.com", "globalbrand.com.bd", "binarylogic.com.bd",
+    )
+    _SKIP_PAGE_DOMAINS = (
+        "facebook.com", "youtube.com", "youtu.be", "instagram.com", "twitter.com",
+        "x.com", "linkedin.com", "reddit.com", "quora.com", "pinterest.",
+        "wikipedia.org", "duckduckgo.com", "bing.com", "google.com", "microsoft.com",
+        "tiktok.com", "scribd.com",
+    )
+
+    @classmethod
+    def _prioritize_product_urls(cls, urls: List[str], is_bdt: bool = False) -> List[str]:
+        """Filters social/forum/PDF links and orders verified in-country retail product URLs first."""
+        scored: List[Tuple[int, int, str]] = []
+        seen = set()
+        for idx, raw_u in enumerate(urls or []):
+            u = str(raw_u or "").strip()
+            if not u.startswith(("http://", "https://")) or u in seen:
+                continue
+            seen.add(u)
+            low_u = u.lower()
+            if any(low_u.split("?", 1)[0].endswith(ext) for ext in (".pdf", ".xlsx", ".xls", ".docx", ".doc", ".zip")):
+                continue
+            host = (urlparse(u).hostname or "").lower()
+            if not host or any(skip in host for skip in cls._SKIP_PAGE_DOMAINS):
+                continue
+            score = 0
+            if is_bdt:
+                if any(bd_dom in host for bd_dom in cls._BD_PREFERRED_DOMAINS):
+                    score = 3
+                elif host.endswith(".com.bd") or host.endswith(".bd"):
+                    score = 2
+                elif "bikroy.com" in host:
+                    score = -1
+            scored.append((-score, idx, u))
+        scored.sort()
+        return [u for _, _, u in scored]
+
+    @classmethod
+    def _extract_structured_from_html(cls, raw_html: str) -> Tuple[str, str]:
+        """Extracts JSON-LD Product schema, OpenGraph price tags, and clean text from raw HTML (zero extra deps)."""
+        if not raw_html:
+            return "", ""
+
+        title_m = re.search(r'<title[^>]*>(.*?)</title>', raw_html, re.IGNORECASE | re.DOTALL)
+        h1_m = re.search(r'<h1[^>]*>(.*?)</h1>', raw_html, re.IGNORECASE | re.DOTALL)
+        clean_title = html_lib.unescape(re.sub(r'<[^>]+>', ' ', (h1_m.group(1) if h1_m else (title_m.group(1) if title_m else ""))))
+        clean_title = re.sub(r'\s+', ' ', clean_title).strip()[:160]
+
+        structured: List[str] = []
+
+        def _collect_nodes(node: Any) -> None:
+            if isinstance(node, list):
+                for el in node:
+                    _collect_nodes(el)
+                return
+            if not isinstance(node, dict):
+                return
+            if "@graph" in node:
+                _collect_nodes(node["@graph"])
+            t = node.get("@type")
+            is_prod = (t == "Product") or (isinstance(t, list) and "Product" in t)
+            if is_prod and node.get("offers"):
+                offers = node["offers"] if isinstance(node["offers"], list) else [node["offers"]]
+                for off in offers:
+                    if not isinstance(off, dict):
+                        continue
+                    cond = str(off.get("itemCondition") or "")
+                    if re.search(r'UsedCondition|RefurbishedCondition|DamagedCondition', cond, re.IGNORECASE):
+                        continue
+                    p = off.get("price") if off.get("price") not in (None, "") else off.get("lowPrice", "")
+                    cur = str(off.get("priceCurrency") or "")
+                    avail = str(off.get("availability") or "").split("/")[-1]
+                    if p not in (None, ""):
+                        prod_name = str(node.get("name") or clean_title)[:120]
+                        entry = f"Name={prod_name} | Price={cur} {p}".strip()
+                        if cond:
+                            entry += f" | Condition={cond.split('/')[-1]}"
+                        if avail:
+                            entry += f" | Stock={avail}"
+                        structured.append(entry)
+
+        for jm in re.finditer(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', raw_html, re.IGNORECASE | re.DOTALL):
+            try:
+                _collect_nodes(json.loads(jm.group(1).strip()))
+            except Exception:
+                continue
+
+        if not structured:
+            p_m = re.search(r'<meta[^>]+(?:property|name)=["\'](?:product:price:amount|twitter:data1)["\'][^>]+content=["\']([^"\']+)["\']', raw_html, re.IGNORECASE)
+            if not p_m:
+                p_m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:product:price:amount|twitter:data1)["\']', raw_html, re.IGNORECASE)
+            c_m = re.search(r'<meta[^>]+property=["\']product:price:currency["\'][^>]+content=["\']([^"\']+)["\']', raw_html, re.IGNORECASE)
+            if p_m and re.search(r'\d', p_m.group(1)):
+                og_cur = c_m.group(1).strip() if c_m else ""
+                structured.append(f"Name={clean_title[:120]} | Price={og_cur} {p_m.group(1).strip()}".strip())
+
+        body_stripped = re.sub(r'<(?:script|style|noscript|svg)[^>]*>.*?</(?:script|style|noscript|svg)>', ' ', raw_html, flags=re.IGNORECASE | re.DOTALL)
+        body_text = html_lib.unescape(re.sub(r'<[^>]+>', ' ', body_stripped))
+        body_text = re.sub(r'\s+', ' ', body_text).strip()
+
+        low_check = f"{clean_title.lower()} {body_text[:400].lower()}"
+        if any(gate in low_check for gate in ("just a moment", "performing security verification", "verify you are human", "attention required! | cloudflare")):
+            return "", ""
+
+        prefix = f"[STRUCTURED PRODUCT DATA: {' ;; '.join(structured[:3])}] " if structured else ""
+        return clean_title, (prefix + body_text)[:2200]
+
+    @classmethod
+    def _fetch_page_structured_http(cls, target_url: str, timeout: float = 2.0) -> Optional[Dict[str, str]]:
+        """Fast lightweight HTTP fallback to extract JSON-LD and product specs from a real vendor page."""
+        try:
+            host = (urlparse(target_url).hostname or "").lower()
+            if not host or host == "localhost" or host.endswith((".example", ".test", ".invalid", ".local")):
+                return None
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+            resp = requests.get(target_url, headers=headers, timeout=timeout, allow_redirects=True)
+            if resp.status_code != 200 or not resp.text:
+                return None
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if ctype and "html" not in ctype and "text" not in ctype:
+                return None
+            title, body = cls._extract_structured_from_html(resp.text[:250000])
+            if not body or len(body) < 40:
+                return None
+            return {"title": title or target_url, "url": target_url, "body": body}
+        except Exception:
+            return None
+
+    @classmethod
+    def _enrich_snippets_http(
+        cls,
+        snippets: List[Dict[str, str]],
+        is_bdt: bool = False,
+        max_pages: int = 2,
+    ) -> Tuple[List[Dict[str, str]], int]:
+        """Concurrently reads top vendor URLs via HTTP JSON-LD extraction and prepends clean full-page context."""
+        if not snippets:
+            return snippets, 0
+        raw_urls = [str(s.get("url") or "").strip() for s in snippets if s.get("url")]
+        candidate_urls = cls._prioritize_product_urls(raw_urls, is_bdt=is_bdt)[:max_pages]
+        if not candidate_urls:
+            return snippets, 0
+        # Skip network fetch completely if every URL is a synthetic test host
+        real_urls = [
+            u for u in candidate_urls
+            if not ((urlparse(u).hostname or "").lower() in ("localhost",) or (urlparse(u).hostname or "").lower().endswith((".example", ".test", ".invalid", ".local")))
+        ]
+        if not real_urls:
+            return snippets, 0
+
+        enriched: List[Dict[str, str]] = []
+        pages_read = 0
+        with ThreadPoolExecutor(max_workers=len(real_urls)) as pool:
+            futs = [pool.submit(cls._fetch_page_structured_http, u, 2.0) for u in real_urls]
+            for fut in futs:
+                try:
+                    page_rec = fut.result(timeout=2.5)
+                    if page_rec:
+                        enriched.append(page_rec)
+                        pages_read += 1
+                except Exception:
+                    pass
+
+        merged: List[Dict[str, str]] = list(enriched)
+        seen_urls = {p["url"] for p in enriched}
+        for s in snippets:
+            u = str(s.get("url") or "").strip()
+            if u in seen_urls:
+                # Keep original snippet too ONLY if enriched lacked body; otherwise prepend enriched version
+                continue
+            merged.append(s)
+        return merged[:10], pages_read
+
+    @classmethod
+    def _fetch_serper_raw_snippets(
+        cls,
+        query: str,
+        target_cur: str = "USD",
+        unit: str = "",
+    ) -> Tuple[List[Dict[str, str]], str]:
+        """Queries Google Serper API once and returns organic-prioritized snippets + default URL."""
+        api_key = AuditConfig.SERPER_API_KEY or os.getenv("SERPER_API_KEY")
+        if not api_key or "your_" in api_key.lower():
+            return [], "https://google.com"
+
+        cur = (target_cur or "USD").strip().upper()
+        url = "https://google.serper.dev/search"
+        headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
+        payload: Dict[str, Any] = {"q": cls._build_engine_query(query, target_cur=cur, unit=unit), "num": 8}
+        if cur in ("BDT", "TK", "TAKA", "৳"):
+            payload["gl"] = "bd"
+            payload["hl"] = "en"
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=5.5)
+            if resp.status_code == 200:
+                data = resp.json()
+                snippets: List[Dict[str, str]] = []
+                for org in data.get("organic", []):
+                    snippets.append({
+                        "title": org.get("title", ""),
+                        "body": org.get("snippet", ""),
+                        "url": org.get("link", ""),
+                    })
+                for shop in data.get("shopping", [])[:4]:
+                    snippets.append({
+                        "title": shop.get("title", ""),
+                        "body": f"Price: {shop.get('price', '')}",
+                        "url": shop.get("link", ""),
+                    })
+                default_url = data.get("organic", [{}])[0].get("link", "https://google.com") if data.get("organic") else "https://google.com"
+                return snippets, default_url
+            logger.warning(f"Serper API returned HTTP {resp.status_code}: {resp.text[:160]}")
+        except Exception as e:
+            logger.warning(f"Serper search failed: {e}")
+        return [], "https://google.com"
 
     @classmethod
     def _search_duckduckgo(cls, query: str, quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
@@ -1098,55 +1332,30 @@ class MarketVerifierTool:
     @classmethod
     def _search_serper(cls, query: str, quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
         """
-        Step 2 (Failover): Serper.dev Google Search with Median pricing.
-        Triggered when DuckDuckGo fails or is rate-limited.
+        Step 2 (Failover / Fast Hybrid Search):
+        Queries Serper.dev Google Search, concurrently extracts JSON-LD & full specs
+        from top clean vendor URLs via HTTP, and evaluates across all sources.
         """
-        api_key = AuditConfig.SERPER_API_KEY or os.getenv("SERPER_API_KEY")
-        if not api_key or "your_" in api_key.lower():
+        target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
+        unit = getattr(cls._SEARCH_CTX, "unit", "") or ""
+        is_bdt = target_cur in ("BDT", "TK", "TAKA", "৳")
+        snippets, default_url = cls._fetch_serper_raw_snippets(query, target_cur=target_cur, unit=unit)
+        if not snippets:
             return None
 
-        url = "https://google.serper.dev/search"
-        headers = {
-            "X-API-KEY": api_key,
-            "Content-Type": "application/json"
-        }
-        target_cur = (getattr(cls._SEARCH_CTX, "currency", "") or "USD").strip().upper()
-        payload: Dict[str, Any] = {"q": cls._build_engine_query(query), "num": 8}
-        if target_cur == "BDT":
-            payload["gl"] = "bd"
-            payload["hl"] = "en"
-        try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=5.5)
-            if resp.status_code == 200:
-                data = resp.json()
-                snippets = []
-                # Prioritize organic local vendor product pages (full specs + title) ahead of short shopping cards
-                for org in data.get("organic", []):
-                    snippets.append({
-                        "title": org.get("title", ""),
-                        "body": org.get("snippet", ""),
-                        "url": org.get("link", ""),
-                    })
-                for shop in data.get("shopping", [])[:4]:
-                    snippets.append({
-                        "title": shop.get("title", ""),
-                        "body": f"Price: {shop.get('price', '')}",
-                        "url": shop.get("link", ""),
-                    })
-                default_url = data.get("organic", [{}])[0].get("link", "https://google.com") if data.get("organic") else "https://google.com"
-                return cls._evaluate_search_snippets(
-                    "Google Serper",
-                    "Fresh AI Google Intel",
-                    default_url,
-                    query,
-                    snippets,
-                    quoted_price,
-                )
-            else:
-                logger.warning(f"Serper API returned HTTP {resp.status_code}: {resp.text[:160]}")
-        except Exception as e:
-            logger.warning(f"Serper search failed: {e}")
-        return None
+        # Pre-filter junk snippets BEFORE opening candidate URLs so HTTP reads clean product pages
+        clean_for_urls = cls._filter_junk_snippets(snippets, getattr(cls._SEARCH_CTX, "item_name", "") or query)
+        merged_snippets, pages_read = cls._enrich_snippets_http(clean_for_urls, is_bdt=is_bdt, max_pages=2)
+        prov_name = f"Google Serper ({pages_read} pages read)" if pages_read > 0 else "Google Serper"
+        src_prefix = f"Fresh AI Google Intel ({pages_read} pages read)" if pages_read > 0 else "Fresh AI Google Intel"
+        return cls._evaluate_search_snippets(
+            prov_name,
+            src_prefix,
+            default_url,
+            query,
+            merged_snippets,
+            quoted_price,
+        )
 
     @classmethod
     def _search_tavily(cls, query: str, quoted_price: float = 0.0) -> Optional[Dict[str, Any]]:
@@ -1242,102 +1451,122 @@ class MarketVerifierTool:
 
         visited_evidence: List[Dict[str, str]] = []
         candidate_links: List[str] = []
+        serper_used_for_discovery = False
+
+        # Modern Agentic Browser Step 1: Discover clean zero-CAPTCHA vendor URLs via Serper when allowed
+        priority = getattr(AuditConfig, "SEARCH_PRIORITY", "obscura_first").lower()
+        if priority != "obscura_only":
+            anchor_q = getattr(cls._SEARCH_CTX, "item_name", "") or query
+            serper_snips, _def_url = cls._fetch_serper_raw_snippets(query, target_cur=target_cur, unit=unit)
+            if serper_snips:
+                serper_used_for_discovery = True
+                clean_snips = cls._filter_junk_snippets(serper_snips, anchor_q)
+                visited_evidence.extend(clean_snips)
+                raw_urls = [str(s.get("url") or "").strip() for s in clean_snips if s.get("url")]
+                candidate_links = cls._prioritize_product_urls(raw_urls, is_bdt=is_bdt)
 
         try:
             with sync_playwright() as p:
-                browser = p.chromium.connect_over_cdp(cdp_url, timeout=4000)
+                browser = p.chromium.connect_over_cdp(cdp_url, timeout=3500)
                 context = browser.contexts[0] if browser.contexts else browser.new_context()
 
-                # Step 1: Search & scroll search results to extract real product URLs + snippets
-                for s_url in search_urls:
-                    page = context.new_page()
-                    try:
-                        page.goto(s_url, wait_until="domcontentloaded", timeout=7000)
+                # Fallback Step 1 (when obscura_only or Serper unavailable): Search via DDG/Bing inside Obscura
+                if not visited_evidence:
+                    for s_url in search_urls:
+                        page = context.new_page()
                         try:
-                            page.wait_for_selector("li.b_algo, .result, .anomaly-modal__title", state="attached", timeout=2000)
-                        except Exception:
-                            pass
-                        page.evaluate("window.scrollBy(0, 500)")
-                        page.wait_for_timeout(200)
-                        extracted = page.evaluate("""() => {
-                            const bodyText = document.body?.innerText || '';
-                            if (document.querySelector('.anomaly-modal') || bodyText.includes('bots use DuckDuckGo')) {
-                                return [];
-                            }
-                            function resolveUrl(rawHref) {
-                                try {
-                                    const u = new URL(rawHref);
-                                    if (u.hostname.endsWith('bing.com') && u.pathname.startsWith('/ck/')) {
-                                        let enc = u.searchParams.get('u') || '';
-                                        if (enc.startsWith('a1')) {
-                                            enc = enc.slice(2).replace(/-/g, '+').replace(/_/g, '/');
-                                            while (enc.length % 4) enc += '=';
-                                            const decoded = atob(enc);
-                                            if (decoded.startsWith('http://') || decoded.startsWith('https://')) {
-                                                return decoded;
+                            page.goto(s_url, wait_until="domcontentloaded", timeout=6500)
+                            try:
+                                page.wait_for_selector("li.b_algo, .result, .anomaly-modal__title", state="attached", timeout=2000)
+                            except Exception:
+                                pass
+                            page.evaluate("window.scrollBy(0, 500)")
+                            page.wait_for_timeout(200)
+                            extracted = page.evaluate("""() => {
+                                const bodyText = document.body?.innerText || '';
+                                if (document.querySelector('.anomaly-modal') || bodyText.includes('bots use DuckDuckGo')) {
+                                    return [];
+                                }
+                                function resolveUrl(rawHref) {
+                                    try {
+                                        const u = new URL(rawHref);
+                                        if (u.hostname.endsWith('bing.com') && u.pathname.startsWith('/ck/')) {
+                                            let enc = u.searchParams.get('u') || '';
+                                            if (enc.startsWith('a1')) {
+                                                enc = enc.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+                                                while (enc.length % 4) enc += '=';
+                                                const decoded = atob(enc);
+                                                if (decoded.startsWith('http://') || decoded.startsWith('https://')) {
+                                                    return decoded;
+                                                }
                                             }
+                                            return '';
                                         }
-                                        return '';
+                                    } catch (e) {}
+                                    return rawHref;
+                                }
+                                const items = [];
+                                const bingCards = document.querySelectorAll('li.b_algo');
+                                if (bingCards.length > 0) {
+                                    for (const card of bingCards) {
+                                        const cs = window.getComputedStyle(card);
+                                        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
+                                            continue;
+                                        }
+                                        const a = card.querySelector('h2 a[href]');
+                                        const title = (card.querySelector('h2')?.innerText || a?.innerText || '').trim();
+                                        const resolved = a ? resolveUrl(a.href || '') : '';
+                                        const snippet = (card.querySelector('.b_caption p, .b_snippet')?.innerText || card.innerText || '').replace(/\\s+/g, ' ').trim();
+                                        if (title.length > 4 && snippet.length > 10) {
+                                            items.push({ url: resolved, title: title.slice(0, 140), snippet: snippet.slice(0, 500) });
+                                        }
                                     }
-                                } catch (e) {}
-                                return rawHref;
-                            }
-                            const items = [];
-                            const bingCards = document.querySelectorAll('li.b_algo');
-                            if (bingCards.length > 0) {
-                                for (const card of bingCards) {
-                                    const cs = window.getComputedStyle(card);
-                                    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
-                                        continue;
-                                    }
-                                    const a = card.querySelector('h2 a[href]');
-                                    const title = (card.querySelector('h2')?.innerText || a?.innerText || '').trim();
-                                    const resolved = a ? resolveUrl(a.href || '') : '';
-                                    const snippet = (card.querySelector('.b_caption p, .b_snippet')?.innerText || card.innerText || '').replace(/\\s+/g, ' ').trim();
-                                    if (title.length > 4 && snippet.length > 10) {
-                                        items.push({ url: resolved, title: title.slice(0, 140), snippet: snippet.slice(0, 500) });
+                                    return items.slice(0, 10);
+                                }
+                                const links = document.querySelectorAll('.result a.result__a[href], a[href]');
+                                for (const a of links) {
+                                    const href = resolveUrl(a.href || '');
+                                    const text = (a.innerText || '').trim();
+                                    if (!href || !href.startsWith('http') || href.includes('duckduckgo.com') || href.includes('bing.com') || href.includes('microsoft.com')) continue;
+                                    if (href.toLowerCase().endsWith('.pdf')) continue;
+                                    const parentText = (a.closest('.result, li, div')?.innerText || text).replace(/\\s+/g, ' ').trim();
+                                    if (text.length > 8) {
+                                        items.push({ url: href, title: text.slice(0, 140), snippet: parentText.slice(0, 450) });
                                     }
                                 }
                                 return items.slice(0, 10);
-                            }
-                            const links = document.querySelectorAll('.result a.result__a[href], a[href]');
-                            for (const a of links) {
-                                const href = resolveUrl(a.href || '');
-                                const text = (a.innerText || '').trim();
-                                if (!href || !href.startsWith('http') || href.includes('duckduckgo.com') || href.includes('bing.com') || href.includes('microsoft.com')) continue;
-                                if (href.toLowerCase().endsWith('.pdf')) continue;
-                                const parentText = (a.closest('.result, li, div')?.innerText || text).replace(/\\s+/g, ' ').trim();
-                                if (text.length > 8) {
-                                    items.push({ url: href, title: text.slice(0, 140), snippet: parentText.slice(0, 450) });
-                                }
-                            }
-                            return items.slice(0, 10);
-                        }""")
-                        if extracted:
-                            for it in extracted:
-                                u = it.get("url", "")
-                                if u and u.startswith("http") and u not in candidate_links:
-                                    candidate_links.append(u)
-                                visited_evidence.append({
-                                    "title": it.get("title", "Search Result"),
-                                    "url": u or s_url,
-                                    "body": it.get("snippet", ""),
-                                })
-                            if visited_evidence:
-                                break
-                    except Exception:
-                        pass
-                    finally:
-                        page.close()
+                            }""")
+                            if extracted:
+                                raw_found_urls: List[str] = []
+                                for it in extracted:
+                                    u = it.get("url", "")
+                                    if u and u.startswith("http"):
+                                        raw_found_urls.append(u)
+                                    visited_evidence.append({
+                                        "title": it.get("title", "Search Result"),
+                                        "url": u or s_url,
+                                        "body": it.get("snippet", ""),
+                                    })
+                                candidate_links = cls._prioritize_product_urls(raw_found_urls, is_bdt=is_bdt)
+                                if visited_evidence:
+                                    break
+                        except Exception:
+                            pass
+                        finally:
+                            page.close()
 
-                # Step 2: Deep visit & scroll top 2 real product/vendor pages
+                # Step 2: Deep visit & scroll top 2 real product/vendor pages (with HTTP JSON-LD fallback if Cloudflare hits)
                 sites_scrolled = 0
                 for target_url in candidate_links[:2]:
+                    host = (urlparse(target_url).hostname or "").lower()
+                    if not host or host == "localhost" or host.endswith((".example", ".test", ".invalid", ".local")):
+                        continue
                     page = context.new_page()
+                    visited_ok = False
                     try:
-                        page.goto(target_url, wait_until="domcontentloaded", timeout=6500)
+                        page.goto(target_url, wait_until="domcontentloaded", timeout=4500)
                         page.evaluate("window.scrollBy(0, 600)")
-                        page.wait_for_timeout(250)
+                        page.wait_for_timeout(200)
                         page.evaluate("window.scrollBy(0, 600)")
                         page_data = page.evaluate("""() => {
                             const title = document.title || '';
@@ -1396,23 +1625,29 @@ class MarketVerifierTool:
                         if page_data and page_data.get("body"):
                             body_low = (page_data.get("body") or "").lower()
                             title_low = (page_data.get("title") or "").lower()
-                            if any(gate in body_low or gate in title_low for gate in (
+                            if not any(gate in body_low or gate in title_low for gate in (
                                 "just a moment",
                                 "performing security verification",
                                 "verify you are human",
                                 "attention required! | cloudflare",
                             )):
-                                continue
-                            sites_scrolled += 1
-                            visited_evidence.insert(0, {
-                                "title": page_data.get("title") or target_url,
-                                "url": target_url,
-                                "body": page_data["body"],
-                            })
+                                sites_scrolled += 1
+                                visited_ok = True
+                                visited_evidence.insert(0, {
+                                    "title": page_data.get("title") or target_url,
+                                    "url": target_url,
+                                    "body": page_data["body"],
+                                })
                     except Exception:
                         pass
                     finally:
                         page.close()
+
+                    if not visited_ok:
+                        http_rec = cls._fetch_page_structured_http(target_url, timeout=1.8)
+                        if http_rec:
+                            sites_scrolled += 1
+                            visited_evidence.insert(0, http_rec)
 
                 if not visited_evidence:
                     return None
@@ -1427,14 +1662,15 @@ class MarketVerifierTool:
                 cls._SEARCH_CTX.domain_skill = domain_skill
                 cls._SEARCH_CTX.quoted_native = quoted_price
                 try:
-                    provider_label = f"Obscura Deep Browser ({sites_scrolled} sites scrolled)"
+                    src_mode = "Google URLs + " if serper_used_for_discovery else ""
+                    provider_label = f"Obscura Deep Browser ({src_mode}{sites_scrolled} sites visited)"
                     default_ev = visited_evidence[0].get("url") or search_urls[0]
                     return cls._evaluate_search_snippets(
                         provider_label,
                         provider_label,
                         default_ev,
                         query,
-                        visited_evidence[:6],
+                        visited_evidence[:10],
                         quoted_price=quoted_usd,
                     )
                 finally:
