@@ -436,3 +436,67 @@ def test_bundle_anchor_head_priority_and_clean_queries(monkeypatch):
     assert "40 ppm" in q_print.lower() and "duplex" in q_print.lower()
 
 
+def test_real_price_tier_precision_and_fallback_queries(monkeypatch):
+    monkeypatch.setattr(LLMClient, "is_available", classmethod(lambda cls: False))
+
+    # 1. Fixed budget_tier guard: rejects $324 Celeron laptop on $770 quote & $277 1kVA UPS on $737 quote
+    i5_laptop = 'Business Laptop Computer: Intel Core i5 (13th Gen), 16GB DDR4 RAM, 512GB NVMe SSD, 14" FHD IPS Display, Licensed Windows 11 Pro.'
+    ups_2kva = 'Online Double-Conversion UPS (2 kVA): Pure Sine Wave 2000VA / 1800W Online UPS'
+    assert MarketVerifierTool._is_price_sane(324.24, i5_laptop, 769.54) is False
+    assert MarketVerifierTool._is_price_sane(720.0, i5_laptop, 769.54) is True
+    assert MarketVerifierTool._is_price_sane(276.55, ups_2kva, 737.47) is False
+    assert MarketVerifierTool._is_price_sane(690.0, ups_2kva, 737.47) is True
+    # Still permits true budget switch ($96 vs $120 quote against $1,100 Cisco catalog)
+    assert MarketVerifierTool._is_price_sane(96.19, "24-Port Gigabit Switch", 120.24) is True
+
+    # 2. Tighter upper cap rejects $2,835 dual-Xeon workstation on normal Core i7 desktop, allows when Xeon specified
+    desk_i7 = 'Desktop Workstation PC: Intel Core i7 (14th Gen, 20-Core), 16GB DDR5 RAM, 1TB NVMe M.2 SSD, 24" IPS FHD Monitor'
+    assert MarketVerifierTool._is_price_sane(2835.0, desk_i7, 1090.0) is False
+    assert MarketVerifierTool._is_price_sane(2835.0, "Dual Xeon RTX CAD Workstation Tower", 3200.0) is True
+
+    # 3. EcoTank ink printer routes cleanly to ink-tank-printer ($230) instead of laser printer ($520)
+    ecotank = 'Color All-in-One Ink Tank Printer: Wireless EcoTank Color Printer'
+    assert MarketVerifierTool._find_category_anchor(ecotank)["evidence"] == "internal://reference-catalog/ink-tank-printer"
+
+    # 4. Q1 fallback keeps core specs (2 kVA, Core i5, 4MP) and never adds 30m night-vision as camera length
+    qs_ups = MarketVerifierTool.get_optimized_queries(ups_2kva, unit="Each")
+    assert len(qs_ups) >= 2 and "2 kva" in qs_ups[1].lower()
+
+    qs_cam = MarketVerifierTool.get_optimized_queries(
+        'HD Bullet IP Security Camera (4MP): 4MP Outdoor PoE IR Bullet Camera, IP67 Weatherproof, H.265+ Compression, 30m Night Vision, Built-in Mic.',
+        unit="Each",
+    )
+    assert "30m" not in qs_cam[0].lower()
+    assert "4mp" in qs_cam[0].lower() and (len(qs_cam) < 2 or "4mp" in qs_cam[1].lower())
+
+    qs_mon = MarketVerifierTool.get_optimized_queries(
+        '24-Inch IPS Office Monitor: 24" Full HD (1920x1080) IPS LED Monitor, 100Hz Refresh Rate, HDMI & VGA Ports, Tilt Adjustable Stand.',
+        unit="Each",
+    )
+    assert "100hz" in qs_mon[0].lower()
+
+    # 5. Snippet filter blocks 4CH camera kit, offline UPS, Celeron base, and 'starting from' teasers
+    cam_snippets = [
+        {"title": "Hikvision 4CH 4MP Bullet IP Camera Kit with NVR Package", "body": "৳25,100", "url": "https://a.test"},
+        {"title": "Dahua 4MP Outdoor PoE Bullet IP Camera", "body": "৳5,200", "url": "https://b.test"},
+    ]
+    cam_clean = MarketVerifierTool._filter_junk_snippets(cam_snippets, "HD Bullet IP Security Camera (4MP)")
+    assert len(cam_clean) == 1 and "Dahua 4MP Outdoor" in cam_clean[0]["title"]
+
+    ups_snippets = [
+        {"title": "Apollo 2kVA Offline UPS", "body": "৳14,000", "url": "https://a.test"},
+        {"title": "Vertiv Liebert 2 kVA Online Double Conversion UPS", "body": "৳88,000", "url": "https://b.test"},
+    ]
+    ups_clean = MarketVerifierTool._filter_junk_snippets(ups_snippets, ups_2kva)
+    assert len(ups_clean) == 1 and "Vertiv Liebert" in ups_clean[0]["title"]
+
+    lap_snippets = [
+        {"title": "ASUS Celeron N4020 Laptop Price in Bangladesh", "body": "৳38,000", "url": "https://a.test"},
+        {"title": "HP Laptop Price in Bangladesh Starting From ৳40,000", "body": "Starting from ৳40,000", "url": "https://b.test"},
+        {"title": "HP ProBook 440 G10 Core i5 13th Gen 16GB Laptop", "body": "৳94,500", "url": "https://c.test"},
+    ]
+    lap_clean = MarketVerifierTool._filter_junk_snippets(lap_snippets, i5_laptop)
+    assert len(lap_clean) == 1 and "ProBook 440 G10" in lap_clean[0]["title"]
+
+
+
