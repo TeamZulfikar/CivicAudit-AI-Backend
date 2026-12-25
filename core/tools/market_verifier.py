@@ -547,6 +547,23 @@ class MarketVerifierTool:
         q_allow_kit = bool(cls._QUERY_ALLOW_KIT_RE.search(q_low))
         q_wants_online_ups = ("online" in q_low and "ups" in q_low) or ("double-conversion" in q_low) or ("double conversion" in q_low)
         q_wants_mid_cpu = bool(re.search(r'\b(?:core\s*i[579]|xeon|ryzen\s*[579])\b', q_low))
+        q_is_std_monitor = (
+            "monitor" in q_low
+            and not any(k in q_low for k in (
+                "patient", "cardiac", "vital", "4k", "uhd", "2k", "qhd", "oled",
+                "ultrawide", "gaming", "ultrasharp", "proart", "coloredge",
+                "touch", "portable", "dual", "curved", "27", "32", "34",
+                "type-c", "usb-c", "thunderbolt",
+            ))
+        )
+        q_is_mono_laser = (
+            "laser" in q_low and "printer" in q_low
+            and not any(k in q_low for k in (
+                "color", "colour", "mfp", "multifunction", "multi-function",
+                "all-in-one", "all in one", "scanner", "copier", "a3",
+                "plotter", "photocopier",
+            ))
+        )
 
         clean: List[Dict[str, str]] = []
         for s in snippets:
@@ -573,6 +590,18 @@ class MarketVerifierTool:
                     continue
             # Also drop obvious generic price-range category landing snippets (e.g. "starting from ৳40,000")
             if re.search(r'\b(?:starting\s+(?:from|at)|price\s+starts\s+(?:from|at))\b', f"{t_low} {body.lower()}") and q_wants_mid_cpu:
+                continue
+            # Drop pro/multi-pack monitor listings when tender specifies a standard 24" FHD office monitor
+            if q_is_std_monitor and re.search(
+                r'\b(?:ultrasharp|proart|coloredge|oled|4k|uhd|ultrawide|dual[\s-]monitor|2[\s-]pack|portable\s+monitor|touchscreen|touch\s+screen|gaming\s+monitor|curved|studio\s+display)\b',
+                t_low,
+            ):
+                continue
+            # Drop MFP/color/copier/A3 listings when tender specifies a single-function monochrome laser printer
+            if q_is_mono_laser and re.search(
+                r'\b(?:mfp|multifunction|multi[\s-]function|all[\s-]in[\s-]one|color\s+laser|colour\s+laser|photocopier|copier|scanner|a3\s+laser|plotter)\b',
+                t_low,
+            ):
                 continue
             clean.append(s)
         return clean if clean else snippets
@@ -893,8 +922,17 @@ class MarketVerifierTool:
             # Allows genuine budget-tier hardware ONLY when quoted price is itself budget-tier (< 0.42x catalog base,
             # e.g. $96 unmanaged 24-port switch quoted at $120) — never weakening floors on normal-priced laptops/UPS.
             if 400.0 <= base < 2000.0:
-                is_high_spec = any(k in (item_name or "").lower() for k in ("xeon", "threadripper", "quadro", "rtx", "macbook pro", "a3", "10kva", "5kva", "vrf"))
-                max_mult = 4.0 if is_high_spec else 2.5
+                name_low = (item_name or "").lower()
+                is_high_spec = any(k in name_low for k in ("xeon", "threadripper", "quadro", "rtx", "macbook pro", "a3", "10kva", "5kva", "vrf"))
+                is_mono_laser = (
+                    "laser" in name_low and "printer" in name_low
+                    and not any(k in name_low for k in (
+                        "color", "colour", "mfp", "multifunction", "multi-function",
+                        "all-in-one", "all in one", "scanner", "copier", "a3",
+                        "plotter", "photocopier",
+                    ))
+                )
+                max_mult = 4.0 if is_high_spec else (1.25 if is_mono_laser else 2.5)
                 below_floor = scraped_price < base * 0.42
                 matches_budget_tier = (
                     0 < quoted_price < base * 0.42
@@ -906,10 +944,21 @@ class MarketVerifierTool:
                     return False
             # Lower-mid equipment (IP Cameras $140, Chairs $150, Cat6 305m Box $165, Monitors $180, Ink Tank $230)
             # Uses 0.14x floor to keep genuine regional emerging-market hardware (e.g. BD 4MP Dahua ~$29) while blocking brackets/parts,
-            # and tightens upper cap to 2.5x (4.5x for explicit 4K/OLED/ultrawide/NVR kit specs) so multi-camera kits/gaming monitors don't sneak in.
+            # tightens standard office monitors to 1.5x ($270 floor) so pro/dual displays don't sneak in,
+            # and tightens general upper cap to 2.5x (4.5x for explicit 4K/OLED/ultrawide/NVR kit specs).
             if 20.0 < base < 400.0:
-                is_pro_spec = any(k in (item_name or "").lower() for k in ("4k", "oled", "ultrawide", "gaming", "ptz", "thermal", "kit", "combo", "channel", "nvr", "dvr"))
-                upper_mult = 4.5 if is_pro_spec else 2.5
+                name_low = (item_name or "").lower()
+                is_pro_spec = any(k in name_low for k in ("4k", "oled", "ultrawide", "gaming", "ptz", "thermal", "kit", "combo", "channel", "nvr", "dvr"))
+                is_std_monitor = (
+                    "monitor" in name_low
+                    and not is_pro_spec
+                    and not any(k in name_low for k in (
+                        "patient", "cardiac", "vital", "uhd", "2k", "qhd", "ultrasharp",
+                        "proart", "coloredge", "touch", "portable", "dual", "curved",
+                        "27", "32", "34", "type-c", "usb-c", "thunderbolt",
+                    ))
+                )
+                upper_mult = 4.5 if is_pro_spec else (1.5 if is_std_monitor else 2.5)
                 if scraped_price < base * 0.14 or scraped_price > base * upper_mult:
                     logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for mid-tier item (base ${base:,.2f}).")
                     return False

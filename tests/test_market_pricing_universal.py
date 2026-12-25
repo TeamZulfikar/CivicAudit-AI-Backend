@@ -85,6 +85,38 @@ def test_universal_sanity_guard_all_tiers():
     assert MarketVerifierTool._is_price_sane(12000.0, "Ergonomic Mesh Executive Chair", 497.0) is False
     assert MarketVerifierTool._is_price_sane(9500.0, "Business Laptop Computer Core i7", 1058.0) is False
 
+    # Tight spec-aware caps for standard 24" office monitors & single-function monochrome laser printers
+    assert MarketVerifierTool._is_price_sane(335.88, "24-Inch IPS Office Monitor 100Hz FHD", 156.0) is False
+    assert MarketVerifierTool._is_price_sane(135.0, "24-Inch IPS Office Monitor 100Hz FHD", 156.0) is True
+    assert MarketVerifierTool._is_price_sane(340.0, "Dell UltraSharp 24-Inch USB-C Monitor", 380.0) is True
+    assert MarketVerifierTool._is_price_sane(400.0, "27-Inch 4K OLED Gaming Monitor", 550.0) is True
+
+    assert MarketVerifierTool._is_price_sane(753.50, "Enterprise Laser Printer Monochrome 40 ppm Auto Duplex", 320.0) is False
+    assert MarketVerifierTool._is_price_sane(360.0, "Enterprise Laser Printer Monochrome 40 ppm Auto Duplex", 320.0) is True
+    assert MarketVerifierTool._is_price_sane(850.0, "Color Multifunction Laser Printer MFP", 920.0) is True
+
+
+def test_junk_filter_drops_pro_monitors_and_mfp_printers():
+    mon_snips = [
+        {"title": "Dell UltraSharp U2424H 24-Inch Monitor", "body": "৳41,900", "url": "https://a.test"},
+        {"title": "Dual Monitor 2-Pack 24 Inch IPS", "body": "৳38,000", "url": "https://b.test"},
+        {"title": "ASUS VA24EHF 24 Inch 100Hz IPS Monitor", "body": "৳16,500", "url": "https://c.test"},
+    ]
+    kept_mon = MarketVerifierTool._filter_junk_snippets(mon_snips, '24-Inch IPS Office Monitor 100Hz FHD')
+    assert len(kept_mon) == 1 and "ASUS VA24EHF" in kept_mon[0]["title"]
+    # Allowed when tender explicitly asks for UltraSharp
+    assert any("UltraSharp" in s["title"] for s in MarketVerifierTool._filter_junk_snippets(mon_snips, "Dell UltraSharp 24-Inch Monitor"))
+
+    pr_snips = [
+        {"title": "HP Color LaserJet Pro MFP M479fdw", "body": "৳94,000", "url": "https://p1.test"},
+        {"title": "Canon All-in-One Copier Scanner Laser", "body": "৳88,000", "url": "https://p2.test"},
+        {"title": "HP LaserJet Pro 4003dw 40ppm Duplex Printer", "body": "৳43,500", "url": "https://p3.test"},
+    ]
+    kept_pr = MarketVerifierTool._filter_junk_snippets(pr_snips, "Enterprise Laser Printer Monochrome 40 ppm Auto Duplex")
+    assert len(kept_pr) == 1 and "4003dw" in kept_pr[0]["title"]
+    # Allowed when tender explicitly asks for MFP
+    assert any("MFP" in s["title"] for s in MarketVerifierTool._filter_junk_snippets(pr_snips, "Color Multifunction Laser Printer MFP"))
+
 
 def test_junk_listing_filter_respects_tender_intent():
     snippets = [
