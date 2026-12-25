@@ -4,6 +4,7 @@ import hmac
 import json
 import time
 import base64
+import binascii
 import queue
 import threading
 import logging
@@ -222,6 +223,8 @@ def save_settings(data: SettingsPayload, request: Request):
                     found = True
                     break
             if not found:
+                if env_lines and not env_lines[-1].endswith("\n"):
+                    env_lines[-1] = env_lines[-1] + "\n"
                 env_lines.append(f"{key}={safe_val}\n")
 
         if data.council_mode:
@@ -434,11 +437,14 @@ def upload_and_audit(req: FileUploadRequest, request: Request = None):
 
         logs.append(f"[INIT] Ingesting uploaded file: {req.filename}")
 
-        # Decode base64
+        # Decode base64 safely
         base64_str = req.file_base64
         if "," in base64_str:
             base64_str = base64_str.split(",", 1)[1]
-        file_bytes = base64.b64decode(base64_str)
+        try:
+            file_bytes = base64.b64decode("".join(base64_str.split()), validate=True)
+        except (binascii.Error, ValueError):
+            return JSONResponse(status_code=400, content={"error": "Invalid base64 file payload."})
 
         # Extract text from PDF / Excel / CSV
         extracted_text = FileExtractor.process_uploaded_file(req.filename, file_bytes)
@@ -586,7 +592,11 @@ async def execute_streaming_audit(req: StreamAuditRequest, request: Request):
                 base64_str = req.file_base64
                 if "," in base64_str:
                     base64_str = base64_str.split(",", 1)[1]
-                file_bytes = base64.b64decode(base64_str)
+                try:
+                    file_bytes = base64.b64decode("".join(base64_str.split()), validate=True)
+                except (binascii.Error, ValueError):
+                    events.put({"type": "error", "error": "Invalid base64 file payload."})
+                    return
 
                 extracted_text = FileExtractor.process_uploaded_file(req.filename or "uploaded.txt", file_bytes)
                 tender_data = {

@@ -1,7 +1,7 @@
 import json
 import re
 import logging
-from typing import Tuple, List, Optional
+from typing import Tuple, List, Optional, Dict
 from core.models import ProcurementLineItem, MarketBenchmark, AgentDebateTurn
 from core.llm_client import LLMClient
 from core.tools.type_utils import safe_float
