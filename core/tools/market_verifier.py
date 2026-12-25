@@ -69,21 +69,25 @@ class MarketVerifierTool:
         r'for\s+rent|rental|lease|repair\s+service|service\s+center|wanted|buyback|'
         r'monthly\s+emi|installment|user\s+manual|service\s+manual|spare\s+parts?|'
         r'laptop\s+bag|laptop\s+sleeve|carrying\s+case|cooling\s+pad|replacement\s+battery|'
-        r'battery\s+for|charger\s+for|adapter\s+for|remote\s+for|bracket\s+for|cover\s+for|mount\s+for)\b',
+        r'battery\s+for|charger\s+for|adapter\s+for|remote\s+for|bracket\s+for|cover\s+for|mount\s+for|'
+        r'\d+\s*(?:ch|channel|pack|pcs|cameras?|units?|sets?)\s*(?:kit|combo|package|bundle|system)|'
+        r'4[\s-]?ch\b|8[\s-]?ch\b|16[\s-]?ch\b|with\s+(?:nvr|dvr)|'
+        r'starting\s+(?:from|at)|offline\s+ups|line[\s-]interactive\s+ups|celeron|pentium)\b',
         re.IGNORECASE,
     )
     _QUERY_ALLOW_USED_RE = re.compile(r'\b(?:used|refurbished|reconditioned|second[\s-]hand|rental|rent|lease|repair)\b', re.IGNORECASE)
     _QUERY_ALLOW_ACC_RE = re.compile(r'\b(?:bag|sleeve|case|cover|bracket|mount|stand|spare|battery|charger|adapter|remote|manual|cooling\s+pad)\b', re.IGNORECASE)
+    _QUERY_ALLOW_KIT_RE = re.compile(r'\b(?:kit|combo|package|channel|nvr|dvr|4[\s-]?ch|8[\s-]?ch|16[\s-]?ch)\b', re.IGNORECASE)
     _CRITICAL_SPEC_RE = re.compile(
         r'\b(?:'
-        r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:kVA|VA|kW|MW|W|Ton|Tons|BTU|HP|MP|kHz|MHz|GHz|Ltr|Liter|Litre|ml|kg|MT|mm|cm|m|meter|meters|metre|ft|feet|inch|V|Amp|ppm|AWG)(?:\s*(?:Box|Roll|Spool|Drum|Bag|Pack|Set|Ream))?'
+        r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:kVA|VA|kW|MW|W|Ton|Tons|BTU|HP|MP|Hz|kHz|MHz|GHz|Ltr|Liter|Litre|ml|kg|MT|mm|cm|m|meter|meters|metre|ft|feet|inch|V|Amp|ppm|AWG)(?:\s*(?:Box|Roll|Spool|Drum|Bag|Pack|Set|Ream))?'
         r'|\d+(?:st|nd|rd|th)\s+gen'
-        r'|core\s*i[3579]'
+        r'|core\s*i[3579]|ryzen\s*[3579]'
         r'|online\s+double[\s-]conversion'
         r'|double[\s-]conversion'
         r'|cat\s*6a?|cat\s*5e'
-        r'|[48]k'
-        r'|auto\s+duplex|duplex'
+        r'|FHD|QHD|UHD|1080p|[48]K'
+        r'|auto\s+duplex|duplex|ecotank|ink\s+tank'
         r'|poe'
         r'|inverter'
         r')\b',
@@ -341,10 +345,17 @@ class MarketVerifierTool:
             "source": "[Reference Catalog] Global E-Procurement Hardware Index",
             "evidence": "internal://reference-catalog/display-monitor"
         },
+        "ink tank printer": {
+            "keywords": ["ink tank printer", "ecotank", "ink tank", "inkjet printer", "tank printer"],
+            "base_fair_price": 230.0,
+            "range": "$170 - $320",
+            "source": "[Reference Catalog] Commercial Office Ink-Tank Printer Schedule",
+            "evidence": "internal://reference-catalog/ink-tank-printer"
+        },
         "printer": {
-            "keywords": ["printer", "multifunction printer", "laser printer", "photocopier"],
-            "base_fair_price": 550.0,
-            "range": "$420 - $680",
+            "keywords": ["printer", "multifunction printer", "laser printer", "network laser printer"],
+            "base_fair_price": 520.0,
+            "range": "$380 - $680",
             "source": "[Reference Catalog] Commercial Office Equipment Schedule",
             "evidence": "internal://reference-catalog/printer"
         },
@@ -523,24 +534,42 @@ class MarketVerifierTool:
 
     @classmethod
     def _filter_junk_snippets(cls, snippets: List[Dict[str, str]], query: str = "") -> List[Dict[str, str]]:
-        """Removes obvious used/refurbished/EMI/rental/accessory listings unless requested by the tender."""
+        """Removes used/refurbished/EMI/accessory/wrong-tier kit listings unless requested by the tender."""
         if not snippets:
             return []
-        q_allow_used = bool(cls._QUERY_ALLOW_USED_RE.search(query or ""))
-        q_allow_acc = bool(cls._QUERY_ALLOW_ACC_RE.search(query or ""))
-        if q_allow_used and q_allow_acc:
-            return snippets
+        q_low = (query or "").lower()
+        q_allow_used = bool(cls._QUERY_ALLOW_USED_RE.search(q_low))
+        q_allow_acc = bool(cls._QUERY_ALLOW_ACC_RE.search(q_low))
+        q_allow_kit = bool(cls._QUERY_ALLOW_KIT_RE.search(q_low))
+        q_wants_online_ups = ("online" in q_low and "ups" in q_low) or ("double-conversion" in q_low) or ("double conversion" in q_low)
+        q_wants_mid_cpu = bool(re.search(r'\b(?:core\s*i[579]|xeon|ryzen\s*[579])\b', q_low))
+
         clean: List[Dict[str, str]] = []
         for s in snippets:
             title = str(s.get("title") or "")
+            body = str(s.get("body") or s.get("snippet") or "")
+            t_low = title.lower()
             if cls._JUNK_LISTING_RE.search(title):
-                t_low = title.lower()
                 is_used_hit = bool(cls._QUERY_ALLOW_USED_RE.search(t_low)) or any(
                     k in t_low for k in ("pre-owned", "pre owned", "open box", "open-box", "monthly emi", "installment", "buyback", "wanted")
                 )
                 is_acc_hit = bool(cls._QUERY_ALLOW_ACC_RE.search(t_low)) or "spare part" in t_low
-                if (is_used_hit and not q_allow_used) or (is_acc_hit and not q_allow_acc):
+                is_kit_hit = bool(re.search(r'\b(?:\d+\s*(?:ch|channel|pack|pcs|cameras?|units?|sets?)\s*(?:kit|combo|package|bundle|system)|4[\s-]?ch|8[\s-]?ch|16[\s-]?ch|with\s+(?:nvr|dvr))\b', t_low))
+                is_teaser_hit = bool(re.search(r'\bstarting\s+(?:from|at)\b', t_low))
+                is_ups_mismatch = q_wants_online_ups and bool(re.search(r'\b(?:offline\s+ups|line[\s-]interactive\s+ups)\b', t_low))
+                is_cpu_mismatch = q_wants_mid_cpu and bool(re.search(r'\b(?:celeron|pentium)\b', t_low))
+                if (
+                    (is_used_hit and not q_allow_used)
+                    or (is_acc_hit and not q_allow_acc)
+                    or (is_kit_hit and not q_allow_kit)
+                    or is_teaser_hit
+                    or is_ups_mismatch
+                    or is_cpu_mismatch
+                ):
                     continue
+            # Also drop obvious generic price-range category landing snippets (e.g. "starting from ৳40,000")
+            if re.search(r'\b(?:starting\s+(?:from|at)|price\s+starts\s+(?:from|at))\b', f"{t_low} {body.lower()}") and q_wants_mid_cpu:
+                continue
             clean.append(s)
         return clean if clean else snippets
 
@@ -569,43 +598,55 @@ class MarketVerifierTool:
         # When a verbose tender description uses "Title: long comma-separated spec list...",
         # compact the primary search query to crisp Google-friendly tokens (~8-12 words).
         base_query = heuristic_query
-        if ":" in heuristic_query and len(heuristic_query.split()) > 10:
+        extra_spec_mode = False
+        if ":" in heuristic_query:
             head_part = heuristic_query.split(":", 1)[0].strip(" ,;-.")
-            if len(head_part) >= 4:
-                base_query = head_part
+            # Clean redundant noun noise (e.g. "Laptop Computer" -> "Laptop") for cleaner retail search matches
+            head_clean = re.sub(r'\bLaptop\s+Computer\b', 'Laptop', head_part, flags=re.IGNORECASE).strip()
+            if len(heuristic_query.split()) > 10 and len(head_clean) >= 4:
+                base_query = head_clean
                 h_low = base_query.lower()
-                # Keep core hardware/product tier tokens from full description (max 4 extra tokens)
-                for m in re.finditer(
-                    r'\b(?:core\s*i[3579]|ryzen\s*[3579]|\d+(?:st|nd|rd|th)\s+gen|\d+\s*(?:gb|tb)|'
-                    r'auto\s+duplex|duplex|monochrome|poe|inverter|double[\s-]conversion)\b',
-                    raw_full,
-                    re.IGNORECASE,
-                ):
-                    tok = re.sub(r'\s+', ' ', m.group(0)).strip()
-                    tn = tok.lower()
-                    if tn not in seen_tags and tn not in h_low:
-                        seen_tags.add(tn)
-                        spec_tags.append(tok)
-                    if len(spec_tags) >= 4:
-                        break
+                extra_spec_mode = True
+            else:
+                base_query = re.sub(r'\s*[:;]\s*', ' ', heuristic_query).strip(" ,;-.")
+                base_query = re.sub(r'\s+[\.,;:]+', '', base_query).strip()
+                h_low = base_query.lower()
         else:
-            # Clean stray punctuation before appending spec tags
             base_query = re.sub(r'\s+[\.,;:]+', '', heuristic_query).strip(" ,;-.")
             h_low = base_query.lower()
 
-        # Preserve critical parenthetical/technical specs stripped by _build_search_query (max 4 concise tokens)
+        # 1. Extract primary numeric/capacity/CPU critical specs FIRST so spec_tags[0] is always the strongest anchor
         for m in cls._CRITICAL_SPEC_RE.finditer(raw_full):
             tok = re.sub(r'\s+', ' ', m.group(0)).strip()
             tok_norm = tok.lower()
             if tok_norm in seen_tags or tok_norm in h_low:
+                continue
+            # Do not attach optical night-vision range (e.g. '30m Night Vision') as cable length on cameras
+            after_slice = raw_full[m.end():m.end() + 20].lower()
+            if re.match(r'\d+\s*m\b', tok_norm) and any(w in after_slice for w in ("night vision", "ir distance", "ir range", "range")):
                 continue
             # Avoid redundant single-letter/noisy dimension fragments when base word is already present
             if re.fullmatch(r'\d+(?:\.\d+)?\s*(?:v|amp|w|mm)', tok_norm) and len(spec_tags) >= 3:
                 continue
             seen_tags.add(tok_norm)
             spec_tags.append(tok)
-            if len(spec_tags) >= 6:
+            if len(spec_tags) >= 5:
                 break
+
+        # 2. For compacted multi-clause titles, also preserve key RAM/SSD/panel/feature tokens
+        if extra_spec_mode and len(spec_tags) < 6:
+            for m in re.finditer(
+                r'\b(?:\d+\s*(?:gb|tb)|ips|led|monochrome|wireless|ecotank|ink\s+tank)\b',
+                raw_full,
+                re.IGNORECASE,
+            ):
+                tok = re.sub(r'\s+', ' ', m.group(0)).strip()
+                tn = tok.lower()
+                if tn not in seen_tags and tn not in h_low:
+                    seen_tags.add(tn)
+                    spec_tags.append(tok)
+                if len(spec_tags) >= 6:
+                    break
 
         # Append "with monitor" ONLY for desktop/workstation bundles that actually include a monitor — NEVER laptops!
         is_laptop = any(k in raw_low for k in ("laptop", "notebook", "ultrabook", "macbook", "thinkpad"))
@@ -627,10 +668,22 @@ class MarketVerifierTool:
 
         if primary:
             queries.append(primary)
-        if base_query and base_query not in queries:
+
+        # Spec-preserving fallback Q1: step down gracefully from all specs -> top 1-2 anchor specs (never dropping 4MP / 305m Box / 2 kVA!)
+        for k_count in (2, 1):
+            anchor_specs = [t for t in spec_tags if t.lower() != "with monitor"][:k_count]
+            if is_desktop and not is_laptop and "monitor" in raw_low and "monitor" not in h_low:
+                anchor_specs.append("with monitor")
+            if not anchor_specs:
+                continue
+            q1_cand = f"{base_query} {' '.join(anchor_specs)}".strip()
+            if specific_uom and unit_clean.lower() not in q1_cand.lower():
+                q1_cand = f"{q1_cand} per {unit_clean}".strip()
+            if q1_cand not in queries:
+                queries.append(q1_cand)
+                break
+        if len(queries) < 2 and base_query and base_query not in queries:
             queries.append(base_query)
-        if heuristic_query and heuristic_query not in queries and len(heuristic_query.split()) <= 14:
-            queries.append(heuristic_query)
 
         # Simplified query fallback without generation/mount/filler specs
         simplified = re.sub(r'\b(1[0-9]th\s*gen|gen\s*1[0-9]|v[0-9]|with\s+wall\s+mount|factory\s+molded|2\s*meter|35\s*ppm)\b', '', heuristic_query, flags=re.IGNORECASE).strip()
@@ -832,24 +885,30 @@ class MarketVerifierTool:
             if 2000.0 <= base < 25000.0 and (scraped_price < max(250.0, base * 0.30) or scraped_price > base * 4.5):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for high-value asset (base ${base:,.2f}).")
                 return False
-            # Standard equipment (Laptops $950, Desktops $750, Online UPS $980, ACs $880, Printers $550, Switches $1100)
-            # Allows genuine budget-tier hardware (e.g. $96 unmanaged 24-port switch quoted at $120) without letting
-            # scrap/used/accessory listings ($148 laptop quoted at $1,058) slip through.
+            # Standard equipment (Laptops $950, Desktops $750, Online UPS $980, ACs $880, Printers $520, Switches $1100)
+            # Allows genuine budget-tier hardware ONLY when quoted price is itself budget-tier (< 0.42x catalog base,
+            # e.g. $96 unmanaged 24-port switch quoted at $120) — never weakening floors on normal-priced laptops/UPS.
             if 400.0 <= base < 2000.0:
+                is_high_spec = any(k in (item_name or "").lower() for k in ("xeon", "threadripper", "quadro", "rtx", "macbook pro", "a3", "10kva", "5kva", "vrf"))
+                max_mult = 4.0 if is_high_spec else 2.5
                 below_floor = scraped_price < base * 0.42
                 matches_budget_tier = (
-                    quoted_price > 0
+                    0 < quoted_price < base * 0.42
                     and scraped_price >= quoted_price * 0.35
                     and scraped_price >= max(25.0, base * 0.05)
                 )
-                if (below_floor and not matches_budget_tier) or scraped_price > base * 4.0:
+                if (below_floor and not matches_budget_tier) or scraped_price > base * max_mult:
                     logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for equipment asset (base ${base:,.2f}).")
                     return False
-            # Lower-mid equipment (IP Cameras $140, Chairs $150, Cat6 305m Box $165, Monitors $180)
-            # Uses 0.14x floor to keep genuine regional emerging-market hardware (e.g. BD 4MP Dahua ~$29) while blocking brackets/parts.
-            if 20.0 < base < 400.0 and (scraped_price < base * 0.14 or scraped_price > base * 4.5):
-                logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for mid-tier item (base ${base:,.2f}).")
-                return False
+            # Lower-mid equipment (IP Cameras $140, Chairs $150, Cat6 305m Box $165, Monitors $180, Ink Tank $230)
+            # Uses 0.14x floor to keep genuine regional emerging-market hardware (e.g. BD 4MP Dahua ~$29) while blocking brackets/parts,
+            # and tightens upper cap to 2.5x (4.5x for explicit 4K/OLED/ultrawide/NVR kit specs) so multi-camera kits/gaming monitors don't sneak in.
+            if 20.0 < base < 400.0:
+                is_pro_spec = any(k in (item_name or "").lower() for k in ("4k", "oled", "ultrawide", "gaming", "ptz", "thermal", "kit", "combo", "channel", "nvr", "dvr"))
+                upper_mult = 4.5 if is_pro_spec else 2.5
+                if scraped_price < base * 0.14 or scraped_price > base * upper_mult:
+                    logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for mid-tier item (base ${base:,.2f}).")
+                    return False
             # Small consumable asset (Patch cords, Mice, HDMI cables)
             if base <= 20.0 and (scraped_price > 350.0 or scraped_price < max(0.10, base * 0.15)):
                 logger.warning(f"Sanity Guard: ${scraped_price:,.2f} rejected for small consumable asset (base ${base:,.2f}).")
@@ -1061,17 +1120,18 @@ class MarketVerifierTool:
             if resp.status_code == 200:
                 data = resp.json()
                 snippets = []
-                for shop in data.get("shopping", []):
-                    snippets.append({
-                        "title": shop.get("title", ""),
-                        "body": f"Price: {shop.get('price', '')}",
-                        "url": shop.get("link", ""),
-                    })
+                # Prioritize organic local vendor product pages (full specs + title) ahead of short shopping cards
                 for org in data.get("organic", []):
                     snippets.append({
                         "title": org.get("title", ""),
                         "body": org.get("snippet", ""),
                         "url": org.get("link", ""),
+                    })
+                for shop in data.get("shopping", [])[:4]:
+                    snippets.append({
+                        "title": shop.get("title", ""),
+                        "body": f"Price: {shop.get('price', '')}",
+                        "url": shop.get("link", ""),
                     })
                 default_url = data.get("organic", [{}])[0].get("link", "https://google.com") if data.get("organic") else "https://google.com"
                 return cls._evaluate_search_snippets(

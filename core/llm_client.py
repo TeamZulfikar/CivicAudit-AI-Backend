@@ -738,17 +738,23 @@ class LLMClient:
             f"Match strictly 1 '{unit_label}' (1 Sqm = 10.764 Sqft; 1 Cum = 35.315 Cft) and preserve full bundle/box scope."
         )
 
+        country_pref = (
+            "Prefer genuine in-country BD retailer product listings matching exact specs over foreign USD resellers, 'starting from' category teasers, or multi-unit kits.\n"
+            if target_cur == "BDT"
+            else "Prefer exact matching commercial product listings over 'starting from' category teasers or multi-unit kits.\n"
+        )
         system_instruction = (
             "You are a forensic commercial procurement price auditor reading live web browser pages.\n"
             f"Target Currency: {target_cur} ({cur_sym}) | Target Unit: 1 {unit_label}.\n"
             f"Active Domain Skill: {domain_rule}\n"
             "Core Extraction Rules:\n"
-            "1. CONDITION: Extract BRAND-NEW commercial/retail/wholesale prices ONLY (unless the item explicitly asks for used/rental/repair). "
-            "Reject used, refurbished, pre-owned, second-hand, reconditioned, open-box, monthly EMI/installment/lease/rental rates, delivery fees, repair services, spare parts, bags/cases/mounts/brackets/batteries-only, toys/mini-models, and unrelated ads.\n"
-            "2. SPEC & SCOPE PARITY: Match critical capacity/class/generation strictly (e.g., 2.0 Ton != 1.5 Ton; Online Double-Conversion 2 kVA UPS != offline/line-interactive UPS; Core i7 13th Gen != Core i3/i5/old gen; 4MP PoE != 2MP analog; 305m Box != 1m cord; 50kg bag != 1kg; 1:2:4 != 1:3:6; include monitor/OS/pipe/installation if requested).\n"
-            "3. CROSS-SOURCE MEDIAN: Collect ALL trustworthy independent single-unit matching prices into 'matched_prices' (same currency) and report the median as 'extracted_price'. "
+            "1. CONDITION & PACKAGING: Extract BRAND-NEW standalone product prices ONLY (unless tender explicitly asks for used/rental/repair/kit). "
+            "Reject used, refurbished, reconditioned, pre-owned, second-hand, open-box, monthly EMI/installment/lease/rental rates, 'starting from' category teasers (e.g. Celeron/Pentium base prices when Core i5/i7 is requested), multi-camera NVR/DVR kits (e.g. 4CH/8CH package for 1 Each camera), delivery fees, repair services, spare parts, bags/cases/mounts/brackets/batteries-only, and unrelated ads.\n"
+            "2. SPEC & TIER PARITY: Match critical CPU/capacity/class/generation strictly (e.g., 2.0 Ton != 1.5 Ton; Online Double-Conversion 2 kVA UPS != 1kVA or offline UPS; Core i5/i7 13th/14th Gen != Celeron/i3; A4 40ppm desktop laser != A3 copier; EcoTank ink tank != high-end laser; FHD 100Hz office monitor != 4K/OLED gaming monitor; Desktop Core i7 != dual-Xeon CAD workstation; 4MP PoE != 2MP analog; 305m Box != 1m cord; 50kg bag != 1kg; 1:2:4 != 1:3:6; include monitor/OS/pipe/installation if requested).\n"
+            f"3. {country_pref}"
+            "4. CROSS-SOURCE MEDIAN: Collect ALL trustworthy independent single-unit matching prices into 'matched_prices' (same currency) and report the median as 'extracted_price'. "
             "If NO snippet genuinely matches the exact product, spec, and brand-new condition, return 'extracted_price': null and 'matched_prices': [] instead of guessing a cheap substitute.\n"
-            f"4. CURRENCY: Prefer prices explicitly listed in {target_cur} and report 'extracted_currency' ('BDT' or 'USD').\n"
+            f"5. CURRENCY: Prefer prices explicitly listed in {target_cur} and report 'extracted_currency' ('BDT' or 'USD').\n"
             "Return STRICTLY JSON with keys:\n"
             "- 'extracted_price': float or null (median single-unit price in 'extracted_currency')\n"
             "- 'matched_prices': list[float] (each independent matching source's single-unit price in 'extracted_currency')\n"
@@ -760,8 +766,8 @@ class LLMClient:
         )
 
         formatted_snippets = []
-        max_body = 1200 if len(snippets) > 6 else 1800
-        for idx, s in enumerate(snippets[:8], 1):
+        max_body = 1000 if len(snippets) > 6 else 1800
+        for idx, s in enumerate(snippets[:10], 1):
             title = s.get("title", "")
             url = s.get("url", "")
             snippet = s.get("body", "") or s.get("snippet", "")
@@ -838,7 +844,7 @@ class LLMClient:
                     # Validate cited source URLs strictly against real inspected snippet URLs (zero hallucinated links)
                     allowed_urls = {
                         str(s.get("url") or "").strip()
-                        for s in snippets[:8]
+                        for s in snippets[:10]
                         if str(s.get("url") or "").strip().startswith(("http://", "https://"))
                     }
                     primary_url = str(data.get("source_url") or "").strip()
