@@ -499,4 +499,80 @@ def test_real_price_tier_precision_and_fallback_queries(monkeypatch):
     assert len(lap_clean) == 1 and "ProBook 440 G10" in lap_clean[0]["title"]
 
 
+def test_html_jsonld_extraction_prioritization_and_http_enrichment(monkeypatch):
+    # 1. URL prioritization puts verified BD shops ahead of bikroy and drops social/PDF URLs
+    urls = [
+        "https://www.facebook.com/groups/laptops",
+        "https://bikroy.com/en/ads/dhaka/laptops",
+        "https://example.org/spec.pdf",
+        "https://www.startech.com.bd/hp-probook-440-g10",
+        "https://www.ryans.com/hp-probook-440-g10-core-i5",
+    ]
+    ranked = MarketVerifierTool._prioritize_product_urls(urls, is_bdt=True)
+    assert ranked[0] == "https://www.startech.com.bd/hp-probook-440-g10"
+    assert ranked[1] == "https://www.ryans.com/hp-probook-440-g10-core-i5"
+    assert ranked[-1] == "https://bikroy.com/en/ads/dhaka/laptops"
+    assert all("facebook.com" not in u and ".pdf" not in u for u in ranked)
+
+    # 2. JSON-LD extraction ignores UsedCondition and extracts NewCondition @graph Product + OpenGraph fallback
+    sample_html = """
+    <html><head><title>HP ProBook 440 G10 Price in BD</title>
+    <script type="application/ld+json">
+    {"@graph": [
+      {"@type": "Product", "name": "Used ProBook", "offers": {"price": "38000", "priceCurrency": "BDT", "itemCondition": "https://schema.org/UsedCondition"}},
+      {"@type": "Product", "name": "HP ProBook 440 G10 Core i5 13th Gen", "offers": {"price": "94500", "priceCurrency": "BDT", "itemCondition": "https://schema.org/NewCondition", "availability": "https://schema.org/InStock"}}
+    ]}
+    </script></head><body><h1>HP ProBook 440 G10 Core i5 13th Gen</h1><p>16GB DDR4 512GB NVMe Windows 11 Pro</p></body></html>
+    """
+    title, body = MarketVerifierTool._extract_structured_from_html(sample_html)
+    assert "HP ProBook 440 G10" in title
+    assert "Price=BDT 94500" in body
+    assert "38000" not in body  # UsedCondition excluded!
+
+    # Cloudflare gate HTML rejected cleanly
+    cf_title, cf_body = MarketVerifierTool._extract_structured_from_html("<html><title>Just a moment...</title><body>Checking your browser before accessing...</body></html>")
+    assert cf_title == "" and cf_body == ""
+
+    # 3. End-to-end _search_serper enriches top organic URL via HTTP JSON-LD extraction
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "organic": [
+                    {"title": "HP ProBook 440 G10", "snippet": "Check website for details", "link": "https://www.startech.com.bd/hp-probook-440-g10"},
+                ]
+            },
+            text="",
+        )
+
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+        return SimpleNamespace(
+            status_code=200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text=sample_html,
+        )
+
+    monkeypatch.setattr("core.tools.market_verifier.requests.post", fake_post)
+    monkeypatch.setattr("core.tools.market_verifier.requests.get", fake_get)
+    monkeypatch.setattr("core.tools.market_verifier.AuditConfig.SERPER_API_KEY", "test-serper-key-12345")
+    monkeypatch.setattr(LLMClient, "is_available", classmethod(lambda cls: False))
+
+    MarketVerifierTool._SEARCH_CTX.currency = "BDT"
+    MarketVerifierTool._SEARCH_CTX.unit = "Each"
+    MarketVerifierTool._SEARCH_CTX.item_name = "Business Laptop Core i5 13th Gen"
+    MarketVerifierTool._SEARCH_CTX.quoted_native = 96000.0
+    try:
+        res = MarketVerifierTool._search_serper("Business Laptop Core i5 13th Gen", quoted_price=770.0)
+    finally:
+        MarketVerifierTool._SEARCH_CTX.currency = "USD"
+        MarketVerifierTool._SEARCH_CTX.unit = ""
+        MarketVerifierTool._SEARCH_CTX.item_name = ""
+        MarketVerifierTool._SEARCH_CTX.quoted_native = None
+
+    assert res is not None
+    assert res["fair_price"] == 94500.0
+    assert "1 pages read" in res["source"]
+
+
+
 
