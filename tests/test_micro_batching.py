@@ -58,7 +58,8 @@ def test_deliberate_batch_llm_mock():
         }
     ]"""
 
-    with patch("core.llm_client.LLMClient.is_available", return_value=True), \
+    with patch("config.AuditConfig.COUNCIL_MODE", "llm"), \
+         patch("core.llm_client.LLMClient.is_available", return_value=True), \
          patch("core.llm_client.LLMClient.complete", return_value=mock_batch_json):
         results = MultiAgentPriceCouncil.deliberate_batch(batch)
 

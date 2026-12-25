@@ -1663,7 +1663,12 @@ class MarketVerifierTool:
                 cls._SEARCH_CTX.quoted_native = quoted_price
                 try:
                     src_mode = "Google URLs + " if serper_used_for_discovery else ""
-                    provider_label = f"Obscura Deep Browser ({src_mode}{sites_scrolled} sites visited)"
+                    if sites_scrolled > 0:
+                        provider_label = f"Obscura Deep Browser ({src_mode}{sites_scrolled} sites visited)"
+                    elif serper_used_for_discovery:
+                        provider_label = "Google Serper Intel (Obscura fallback)"
+                    else:
+                        provider_label = "Obscura Deep Browser (search fallback)"
                     default_ev = visited_evidence[0].get("url") or search_urls[0]
                     return cls._evaluate_search_snippets(
                         provider_label,
